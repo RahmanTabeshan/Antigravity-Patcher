@@ -20,7 +20,7 @@ function readPackageVersion() {
       return pkg.version.trim();
     }
   } catch (e) {}
-  return '1.9.2';
+  return '1.10.1';
 }
 
 const APP_VERSION = readPackageVersion();
@@ -854,12 +854,48 @@ ${INJECTION_MARKER}
 
     const EMBEDDED_CONFIG = ${JSON.stringify(safeDefault)};
     const EMBEDDED_FONTS = ${JSON.stringify(minimalEntries)};
+    const WEIGHT_ENTRIES = ${JSON.stringify(WEIGHT_ENTRIES)};
+    const detectFontWeight = ${detectFontWeight.toString()};
+    const detectFamilyAndWeight = ${detectFamilyAndWeight.toString()};
     const buildFontFaceRules = ${buildFontFaceRules.toString()};
     const buildCssFromSpec = ${buildCssFromSpec.toString()};
     const setupConversationDomFn = ${setupConversationDomFn.toString()};
 
     function getFontsDir() {
       return path.join(process.resourcesPath, 'antigravity-fonts');
+    }
+
+    function getRuntimeFontEntries() {
+      try {
+        const fontsDir = getFontsDir();
+        if (!fs.existsSync(fontsDir)) return EMBEDDED_FONTS;
+        const entries = [];
+        const items = fs.readdirSync(fontsDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+        const pushFont = (relFile, categoryFolder) => {
+          const ext = path.extname(relFile).toLowerCase();
+          if (ext !== '.ttf' && ext !== '.otf') return;
+          const name = path.parse(path.basename(relFile)).name;
+          const format = ext === '.ttf' ? 'truetype' : 'opentype';
+          const detected = detectFamilyAndWeight(name);
+          const family = categoryFolder || detected.family;
+          const weight = name.toLowerCase().endsWith('-vf') ? '100 900' : detectFontWeight(name);
+          entries.push({ file: relFile.replace(/\\\\/g, '/'), name, ext: ext.slice(1), format, family, weight });
+        };
+        for (const item of items) {
+          if (item.isDirectory()) {
+            const subDir = path.join(fontsDir, item.name);
+            const subFiles = fs.readdirSync(subDir, { withFileTypes: true })
+              .filter(sub => sub.isFile())
+              .sort((a, b) => a.name.localeCompare(b.name));
+            for (const sub of subFiles) pushFont(path.posix.join(item.name, sub.name), item.name);
+          } else if (item.isFile()) {
+            pushFont(item.name, null);
+          }
+        }
+        return entries.length > 0 ? entries : EMBEDDED_FONTS;
+      } catch (e) {
+        return EMBEDDED_FONTS;
+      }
     }
 
     function sanitizeRuntimeFont(val, fallback) {
@@ -975,7 +1011,8 @@ ${INJECTION_MARKER}
       async function applyFontsToContents() {
         const cfg = readRuntimeConfig();
         const forceChatSizeOnDocument = isIsolatedChatWebContents(contents);
-        const css = buildCssFromSpec(EMBEDDED_FONTS, cfg, { forceChatSizeOnDocument });
+        const runtimeFonts = getRuntimeFontEntries();
+        const css = buildCssFromSpec(runtimeFonts, cfg, { forceChatSizeOnDocument });
 
         try {
           if (insertedCssKey && typeof contents.removeInsertedCSS === 'function') {

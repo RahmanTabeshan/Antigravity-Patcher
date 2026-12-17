@@ -19,6 +19,7 @@ $filesToCopy = @(
   'region-patcher.js',
   'Antigravity-UI-Patcher.vbs',
   'package.json',
+  'package-lock.json',
   'README.md',
   'README.en.md',
   'LICENSE',
@@ -46,7 +47,7 @@ if ($LASTEXITCODE -ne 0) { throw "Launcher build failed with exit code $LASTEXIT
 
 Push-Location $stageDir
 try {
-  npm install --omit=dev --no-audit --no-fund
+  npm ci --omit=dev --no-audit --no-fund
   if ($LASTEXITCODE -ne 0) {
     throw "npm install failed with exit code $LASTEXITCODE"
   }

@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.10.1] - 2026-12-17
+### Changed
+- Discover Antigravity installations from standard folders, Windows uninstall registry entries, and PATH.
+- Read the installed Antigravity version from resources/app.asar and show it in the Region Fix status.
+- Match the Region gate by instruction structure so stack displacement changes do not require a fixed byte offset.
+- Compare detected builds when multiple Antigravity installations are present.
+
 ## [1.10.0] - 2026-12-09
 ### Added
 - Added a dedicated Region Fix tab with automatic Antigravity detection, patch status, apply, and restore controls.

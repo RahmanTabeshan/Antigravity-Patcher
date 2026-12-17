@@ -1,6 +1,6 @@
 {
   "name": "antigravity-font-manager",
-  "version": "1.10.0",
+  "version": "1.10.1",
   "description": "Persian/Arabic typography manager and local Region fix GUI for Antigravity",
   "main": "font-core.js",
   "repository": {

@@ -35,6 +35,8 @@ const {
 } = require('./font-core');
 const {
   findManagerBinary,
+  resolveManagerPath,
+  checkManagerRunning,
   getRegionStatus,
   applyRegionPatch,
   restoreRegionPatch,
@@ -1122,7 +1124,12 @@ ${guiFontFaces}
             <span id="regionBadge" class="badge badge-warn">در حال بررسی</span>
           </div>
           <div class="region-actions">
-            <button type="button" class="link-btn" onclick="refreshRegionStatus(true)">شناسایی خودکار</button>
+            <button type="button" class="link-btn" onclick="refreshRegionStatus(true, true)">شناسایی خودکار</button>
+            <button type="button" class="link-btn" onclick="toggleRegionPathEditor()">تغییر مسیر</button>
+          </div>
+          <div id="regionPathOverrideBox" class="asar-override" style="margin-top:10px;">
+            <input type="text" id="customRegionInput" placeholder="مسیر پوشه Antigravity یا فایل language_server.exe...">
+            <button type="button" class="btn-secondary" onclick="setCustomRegionPath()">ثبت</button>
           </div>
           <div class="region-state-row">
             <span id="regionStateText" class="section-meta">در حال بررسی Antigravity…</span>
@@ -1596,49 +1603,104 @@ ${guiFontFaces}
       if (!fonts) refreshRegionStatus();
     }
 
+    function toggleRegionPathEditor() {
+      const box = document.getElementById('regionPathOverrideBox');
+      if (!box) return;
+      box.classList.toggle('visible');
+      if (box.classList.contains('visible')) {
+        const input = document.getElementById('customRegionInput');
+        if (regionStatus && regionStatus.managerPath && !input.value) {
+          input.value = regionStatus.managerPath;
+        }
+        input.focus();
+      }
+    }
+
+    async function setCustomRegionPath() {
+      const input = document.getElementById('customRegionInput');
+      const pathVal = input ? input.value.trim() : '';
+      if (!pathVal) {
+        showToast('❌ لطفاً مسیر Antigravity یا language_server.exe را وارد کنید.', 'error');
+        return;
+      }
+      try {
+        const r = await fetch('/api/region/path', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ managerPath: pathVal }),
+        });
+        const res = await r.json();
+        if (res.success && res.status) {
+          renderRegionStatus(res.status);
+          document.getElementById('regionPathOverrideBox').classList.remove('visible');
+          showToast('✅ مسیر فایل Antigravity ثبت شد.', 'success');
+        } else {
+          showToast('❌ ' + (res.error || 'مسیر معتبر نیست.'), 'error');
+        }
+      } catch (e) {
+        showToast('❌ خطا در ارتباط با سرور.', 'error');
+      }
+    }
+
     function renderRegionStatus(status) {
       regionStatus = status;
       const badge = document.getElementById('regionBadge');
       const stateText = document.getElementById('regionStateText');
       const applyButton = document.getElementById('regionApplyButton');
       const restoreButton = document.getElementById('regionRestoreButton');
+      const isBusyProcess = Boolean(status.antigravityRunning || status.managerRunning);
+      const versionLabel = status.version ? ('Antigravity ' + status.version) : 'Antigravity';
+      const runningLabel = status.antigravityRunning
+        ? 'Antigravity در حال اجراست'
+        : 'پروسس language_server.exe در حال اجراست';
+
       if (!status.found) {
         badge.className = 'badge badge-warn';
         badge.textContent = 'نصب پیدا نشد';
-        stateText.textContent = 'Antigravity پیدا نشد؛ نصب برنامه را بررسی کنید و دوباره تلاش کنید.';
+        stateText.textContent = 'Antigravity پیدا نشد؛ نصب برنامه یا مسیر دستی را بررسی کنید.';
       } else if (status.state === 'patched') {
         badge.className = 'badge badge-ok';
         badge.textContent = 'پچ فعال است';
-        stateText.textContent = status.antigravityRunning ? 'Antigravity در حال اجراست؛ برای بازگردانی ابتدا آن را ببندید.' : 'تغییر فعال است.';
+        stateText.textContent = isBusyProcess
+          ? (versionLabel + '؛ ' + runningLabel + '؛ برای بازگردانی ابتدا آن را ببندید.')
+          : (versionLabel + '؛ تغییر فعال است.');
       } else if (status.state === 'unpatched') {
         badge.className = 'badge badge-info';
         badge.textContent = 'آمادهٔ پچ';
-        stateText.textContent = status.antigravityRunning ? 'Antigravity باز است؛ قبل از اعمال تغییر آن را ببندید.' : 'Antigravity آمادهٔ اعمال تغییر است.';
+        stateText.textContent = isBusyProcess
+          ? (versionLabel + '؛ ' + runningLabel + '؛ قبل از اعمال تغییر آن را ببندید.')
+          : (versionLabel + ' آمادهٔ اعمال تغییر است.');
+      } else if (status.state === 'unsupported') {
+        badge.className = 'badge badge-err';
+        badge.textContent = 'معماری پشتیبانی‌نشده';
+        stateText.textContent = versionLabel + '؛ فقط نسخهٔ ویندوز x64 پشتیبانی می‌شود.';
       } else {
         badge.className = 'badge badge-err';
-        badge.textContent = 'نسخهٔ ناشناخته';
-        stateText.textContent = 'این نسخه پشتیبانی نمی‌شود و امکان اعمال تغییر وجود ندارد.';
+        badge.textContent = status.version ? 'ساختار ناشناخته' : 'نسخهٔ ناشناخته';
+        stateText.textContent = status.version
+          ? ('نسخهٔ ' + status.version + ' شناسایی شد، اما ساختار language_server.exe شناخته نیست؛ اعمال تغییر غیرفعال است.')
+          : 'نسخه و ساختار language_server.exe شناسایی نشد؛ اعمال تغییر غیرفعال است.';
       }
 
-      applyButton.disabled = !status.found || status.state !== 'unpatched' || status.antigravityRunning || status.backupExists;
-      restoreButton.disabled = !status.found || status.state !== 'patched' || !status.backupExists || status.antigravityRunning;
+      applyButton.disabled = !status.found || status.state !== 'unpatched' || isBusyProcess;
+      restoreButton.disabled = !status.found || status.state !== 'patched' || !status.backupExists || isBusyProcess;
     }
 
-    async function refreshRegionStatus(notify = false) {
+    async function refreshRegionStatus(notify = false, forceRefresh = false) {
       try {
-        const r = await fetch('/api/region/status');
+        const r = await fetch('/api/region/status' + (forceRefresh ? '?refresh=1' : ''));
         const status = await r.json();
         if (!r.ok) throw new Error(status.error || 'خطا در بررسی فایل');
         renderRegionStatus(status);
         if (notify) showToast(status.found ? 'وضعیت Antigravity به‌روزرسانی شد.' : 'Antigravity پیدا نشد؛ نصب برنامه را بررسی کنید.', status.found ? 'success' : 'info');
       } catch (e) {
-        if (notify) showToast('بررسی وضعیت انجام نشد؛ دوباره تلاش کنید.', 'error');
+        if (notify) showToast('❌ ' + (e.message || 'بررسی وضعیت انجام نشد؛ دوباره تلاش کنید.'), 'error');
       }
     }
 
     async function confirmRegionAction(action) {
       if (!regionStatus || !regionStatus.found) { showToast('ابتدا Antigravity را پیدا کنید.', 'error'); return; }
-      if (regionStatus.antigravityRunning) { showToast('ابتدا Antigravity را ببندید.', 'error'); return; }
+      if (regionStatus.antigravityRunning || regionStatus.managerRunning) { showToast('ابتدا Antigravity و پروسس‌های آن را ببندید.', 'error'); return; }
       const message = action === 'patch'
         ? 'تغییر Region در Antigravity اعمال شود؟'
         : 'تغییرات قبلی بازگردانی شوند؟';
@@ -1647,17 +1709,20 @@ ${guiFontFaces}
       const buttons = [document.getElementById('regionApplyButton'), document.getElementById('regionRestoreButton')];
       buttons.forEach(button => { button.disabled = true; });
       showToast(action === 'patch' ? 'در حال اعمال پچ…' : 'در حال بازگردانی…', 'info');
+      let gotStatus = false;
       try {
         const r = await fetch('/api/region/' + action, { method: 'POST' });
         const result = await r.json();
-        if (result.status) renderRegionStatus(result.status);
-        if (!r.ok || !result.success) throw new Error('عملیات انجام نشد.');
+        if (result.status) {
+          gotStatus = true;
+          renderRegionStatus(result.status);
+        }
+        if (!r.ok || !result.success) throw new Error(result.error || 'عملیات انجام نشد.');
         showToast(action === 'patch' ? 'تغییر اعمال شد؛ Antigravity را دوباره باز کنید.' : 'تغییرات بازگردانی شدند.', 'success');
       } catch (e) {
-        showToast('عملیات انجام نشد؛ وضعیت Antigravity را بررسی و دوباره تلاش کنید.', 'error');
-        await refreshRegionStatus();
+        showToast('❌ ' + (e.message || 'عملیات انجام نشد؛ وضعیت Antigravity را بررسی و دوباره تلاش کنید.'), 'error');
       } finally {
-        await refreshRegionStatus();
+        if (!gotStatus) await refreshRegionStatus();
       }
     }
 
@@ -1733,6 +1798,12 @@ ${guiFontFaces}
     document.getElementById('customAsarInput').addEventListener('keydown', e => {
       if (e.key === 'Enter') setCustomAsar();
     });
+    const customRegionInputEl = document.getElementById('customRegionInput');
+    if (customRegionInputEl) {
+      customRegionInputEl.addEventListener('keydown', e => {
+        if (e.key === 'Enter') setCustomRegionPath();
+      });
+    }
     function showToast(msg, type) {
       if (toastTimer) {
         clearTimeout(toastTimer);
@@ -2014,19 +2085,102 @@ function openBrowserUrl(url) {
   child.unref();
 }
 
-function createAppServer({ initialAsarPath = null, fontsDir = PROJECT_FONTS_DIR, checkUpdateFn = checkToolUpdate, installAsarFn = installAsarPackage } = {}) {
+function isValidLocalPostRequest(req) {
+  const hostHeader = String(req.headers.host || '').trim().toLowerCase();
+  if (hostHeader && !/^(127\.0\.0\.1|localhost)(:\d+)?$/.test(hostHeader)) {
+    return false;
+  }
+
+  const fetchSite = String(req.headers['sec-fetch-site'] || '').trim().toLowerCase();
+  if (fetchSite && fetchSite !== 'same-origin' && fetchSite !== 'none') {
+    return false;
+  }
+
+  const originHeader = String(req.headers.origin || '').trim();
+  if (originHeader) {
+    try {
+      const originUrl = new URL(originHeader);
+      if (originUrl.protocol !== 'http:') return false;
+      if (originUrl.hostname !== '127.0.0.1' && originUrl.hostname !== 'localhost') return false;
+      if (hostHeader && originUrl.host.toLowerCase() !== hostHeader) return false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+function createAppServer({ initialAsarPath = null, initialManagerPath = null, fontsDir = PROJECT_FONTS_DIR, checkUpdateFn = checkToolUpdate, installAsarFn = installAsarPackage } = {}) {
   let currentAsarPath = findAsarPath(initialAsarPath);
-  let currentManagerPath = findManagerBinary();
+  let currentManagerPath = initialManagerPath
+    ? resolveManagerPath(initialManagerPath)
+    : (resolveManagerPath(currentAsarPath) || findManagerBinary());
   let isBusy = false;
 
-  function getRegionSnapshot() {
-    const snapshot = getRegionStatus(currentManagerPath);
+  function ensureManagerPath(forceRefresh = false) {
+    if (forceRefresh) {
+      const detected = findManagerBinary();
+      if (detected || !resolveManagerPath(currentManagerPath)) {
+        currentManagerPath = detected;
+      }
+      return currentManagerPath;
+    }
+    if (!currentManagerPath || !resolveManagerPath(currentManagerPath)) {
+      currentManagerPath = findManagerBinary();
+    }
+    return currentManagerPath;
+  }
+
+  function getRegionSnapshot(precomputedStatus = null) {
+    const snapshot = precomputedStatus || getRegionStatus(currentManagerPath);
     const resourcesDir = snapshot.managerPath ? path.dirname(path.dirname(snapshot.managerPath)) : null;
     const managerAsar = resourcesDir ? path.join(resourcesDir, 'app.asar') : null;
     const runningState = managerAsar && fs.existsSync(managerAsar)
       ? checkAntigravityRunning(managerAsar)
       : { running: false, pids: [] };
-    return { ...snapshot, antigravityRunning: runningState.running, antigravityPids: runningState.pids || [] };
+    const managerState = snapshot.managerPath
+      ? checkManagerRunning(snapshot.managerPath)
+      : { running: false, pids: [] };
+    return {
+      ...snapshot,
+      antigravityRunning: runningState.running,
+      antigravityPids: runningState.pids || [],
+      managerRunning: managerState.running,
+      managerPids: managerState.pids || [],
+    };
+  }
+
+  function handleRegionMutation(res, actionFn) {
+    if (isBusy) {
+      sendJson(res, 409, { success: false, error: 'عملیات دیگری در حال اجراست؛ کمی صبر کنید.' });
+      return;
+    }
+    isBusy = true;
+    try {
+      const targetPath = ensureManagerPath(false);
+      if (!targetPath) {
+        sendJson(res, 404, { success: false, error: 'Antigravity پیدا نشد.' });
+        return;
+      }
+      const status = getRegionSnapshot();
+      if (status.antigravityRunning || status.managerRunning) {
+        sendJson(res, 409, {
+          success: false,
+          error: status.antigravityRunning
+            ? 'Antigravity باز است. ابتدا آن را ببندید.'
+            : 'پروسس language_server.exe هنوز در حال اجراست. ابتدا آن را ببندید.',
+          status,
+        });
+        return;
+      }
+      const result = actionFn(targetPath);
+      sendJson(res, 200, { ...result, status: getRegionSnapshot(result.status) });
+    } catch (e) {
+      sendJson(res, 500, { success: false, error: e.message, status: getRegionSnapshot() });
+    } finally {
+      isBusy = false;
+    }
   }
 
   function rejectIfAntigravityRunning(res) {
@@ -2045,12 +2199,19 @@ function createAppServer({ initialAsarPath = null, fontsDir = PROJECT_FONTS_DIR,
     res.setHeader('Pragma', 'no-cache');
     res.setHeader('Expires', '0');
 
+    let parsedUrl;
     let pathname;
     try {
-      pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+      parsedUrl = new URL(req.url, 'http://127.0.0.1');
+      pathname = parsedUrl.pathname;
     } catch (e) {
       res.writeHead(400);
       res.end('Bad Request');
+      return;
+    }
+
+    if (req.method === 'POST' && !isValidLocalPostRequest(req)) {
+      sendJson(res, 403, { success: false, error: 'درخواست غیرمجاز (Cross-Origin) مسدود شد.' });
       return;
     }
 
@@ -2118,7 +2279,8 @@ function createAppServer({ initialAsarPath = null, fontsDir = PROJECT_FONTS_DIR,
 
     if (req.method === 'GET' && pathname === '/api/region/status') {
       try {
-        if (!currentManagerPath) currentManagerPath = findManagerBinary();
+        const forceRefresh = parsedUrl.searchParams.get('refresh') === '1';
+        ensureManagerPath(forceRefresh);
         sendJson(res, 200, getRegionSnapshot());
       } catch (e) {
         sendJson(res, 500, { success: false, error: e.message });
@@ -2126,56 +2288,29 @@ function createAppServer({ initialAsarPath = null, fontsDir = PROJECT_FONTS_DIR,
       return;
     }
 
-    if (req.method === 'POST' && pathname === '/api/region/patch') {
-      if (isBusy) {
-        sendJson(res, 409, { success: false, error: 'عملیات دیگری در حال اجراست؛ کمی صبر کنید.' });
-        return;
-      }
-      isBusy = true;
+    if (req.method === 'POST' && pathname === '/api/region/path') {
       try {
-        if (!currentManagerPath) currentManagerPath = findManagerBinary();
-        if (!currentManagerPath) {
-          sendJson(res, 404, { success: false, error: 'Antigravity پیدا نشد.' });
+        const body = await readJsonBody(req);
+        const found = resolveManagerPath(body.managerPath);
+        if (!found) {
+          sendJson(res, 404, { success: false, error: 'فایل language_server.exe در مسیر واردشده پیدا نشد.' });
           return;
         }
-        const status = getRegionSnapshot();
-        if (status.antigravityRunning) {
-          sendJson(res, 409, { success: false, error: 'Antigravity باز است. ابتدا آن را ببندید.', status });
-          return;
-        }
-        const result = applyRegionPatch(currentManagerPath);
-        sendJson(res, 200, { ...result, status: getRegionSnapshot() });
+        currentManagerPath = found;
+        sendJson(res, 200, { success: true, status: getRegionSnapshot() });
       } catch (e) {
-        sendJson(res, 500, { success: false, error: e.message });
-      } finally {
-        isBusy = false;
+        sendJson(res, e.statusCode || 500, { success: false, error: e.message });
       }
       return;
     }
 
+    if (req.method === 'POST' && pathname === '/api/region/patch') {
+      handleRegionMutation(res, applyRegionPatch);
+      return;
+    }
+
     if (req.method === 'POST' && pathname === '/api/region/restore') {
-      if (isBusy) {
-        sendJson(res, 409, { success: false, error: 'عملیات دیگری در حال اجراست؛ کمی صبر کنید.' });
-        return;
-      }
-      isBusy = true;
-      try {
-        if (!currentManagerPath) {
-          sendJson(res, 404, { success: false, error: 'Antigravity پیدا نشد.' });
-          return;
-        }
-        const status = getRegionSnapshot();
-        if (status.antigravityRunning) {
-          sendJson(res, 409, { success: false, error: 'Antigravity باز است. ابتدا آن را ببندید.', status });
-          return;
-        }
-        const result = restoreRegionPatch(currentManagerPath);
-        sendJson(res, 200, { ...result, status: getRegionSnapshot() });
-      } catch (e) {
-        sendJson(res, 500, { success: false, error: e.message });
-      } finally {
-        isBusy = false;
-      }
+      handleRegionMutation(res, restoreRegionPatch);
       return;
     }
 
@@ -2211,6 +2346,8 @@ function createAppServer({ initialAsarPath = null, fontsDir = PROJECT_FONTS_DIR,
           return;
         }
         currentAsarPath = found;
+        const linkedManager = resolveManagerPath(found);
+        if (linkedManager) currentManagerPath = linkedManager;
         sendJson(res, 200, { success: true, status: getPatchStatus(currentAsarPath, fontsDir) });
       } catch (e) {
         sendJson(res, e.statusCode || 500, { success: false, error: e.message });

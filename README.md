@@ -13,7 +13,7 @@
 </p>
 
 <p>
-  <img src="https://img.shields.io/badge/Version-v1.10.0-38bdf8?style=flat-square" alt="Version v1.10.0" />
+  <img src="https://img.shields.io/badge/Version-v1.10.1-38bdf8?style=flat-square" alt="Version v1.10.1" />
   <img src="https://img.shields.io/badge/Node.js-18+-22c55e?style=flat-square&logo=node.js&logoColor=white" alt="Node.js 18+" />
   <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-64748b?style=flat-square" alt="Platforms" />
   <img src="https://img.shields.io/badge/License-MIT-f59e0b?style=flat-square" alt="License MIT" />
