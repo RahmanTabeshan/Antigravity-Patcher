@@ -1,14 +1,21 @@
-// Legacy minimal launcher source, kept for reference.
-// The shipped `Antigravity Patcher.exe` is prebuilt: it additionally validates the installed
-// Node.js version (>= 18), reports non-zero exit codes, and stops stale font-gui.js servers
-// before launching a fresh instance. Branding strings: "Antigravity Patcher" / "Antigravity Patcher.exe".
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Management;
+using System.Reflection;
 using System.Windows.Forms;
+
+[assembly: AssemblyTitle("Antigravity Patcher")]
+[assembly: AssemblyDescription("GUI Launcher for Antigravity Patcher")]
+[assembly: AssemblyProduct("Antigravity Patcher")]
+[assembly: AssemblyVersion("1.10.3.0")]
+[assembly: AssemblyFileVersion("1.10.3.0")]
 
 internal static class AntigravityLauncher
 {
+    private const string AppTitle = "Antigravity Patcher";
+
     [STAThread]
     private static void Main()
     {
@@ -16,16 +23,27 @@ internal static class AntigravityLauncher
         string gui = Path.Combine(folder, "font-gui.js");
         if (!File.Exists(gui))
         {
-            MessageBox.Show("فایل‌های برنامه پیدا نشدند. فایل اجرایی را از پوشهٔ کامل برنامه اجرا کنید.", "Antigravity Patcher", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            MessageBox.Show(
+                "فایل‌های برنامه پیدا نشدند. فایل اجرایی را از پوشهٔ کامل برنامه اجرا کنید.",
+                AppTitle,
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Error
+            );
             return;
         }
 
-        string node = FindNode();
+        string olderVersion;
+        string node = FindSupportedNode(out olderVersion);
         if (node == null)
         {
-            MessageBox.Show("Node.js نسخهٔ 18 یا بالاتر روی سیستم پیدا نشد. ابتدا Node.js را نصب کنید.", "Antigravity Patcher", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            string msg = olderVersion != null
+                ? "نسخهٔ فعلی Node.js (" + olderVersion + ") قدیمی است. برای اجرای برنامه، Node.js نسخهٔ 18 یا بالاتر را نصب کنید."
+                : "Node.js نسخهٔ 18 یا بالاتر روی سیستم پیدا نشد. ابتدا Node.js را نصب کنید.";
+            MessageBox.Show(msg, AppTitle, MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
+
+        StopStaleGuiProcesses();
 
         try
         {
@@ -38,32 +56,142 @@ internal static class AntigravityLauncher
                 CreateNoWindow = true,
                 WindowStyle = ProcessWindowStyle.Hidden
             };
-            Process.Start(start);
+            using (Process proc = Process.Start(start))
+            {
+                if (proc != null && proc.WaitForExit(1200) && proc.ExitCode != 0)
+                {
+                    MessageBox.Show(
+                        "اجرای رابط گرافیکی با خطا متوقف شد (کد خروجی: " + proc.ExitCode + ").",
+                        AppTitle,
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Error
+                    );
+                }
+            }
         }
         catch (Exception ex)
         {
-            MessageBox.Show("برنامه اجرا نشد: " + ex.Message, "Antigravity Patcher", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            MessageBox.Show("برنامه اجرا نشد: " + ex.Message, AppTitle, MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
     }
 
-    private static string FindNode()
+    private static string FindSupportedNode(out string olderVersionFound)
     {
-        string programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
-        string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        string[] known = {
-            Path.Combine(programFiles, "nodejs", "node.exe"),
-            Path.Combine(local, "Programs", "nodejs", "node.exe")
-        };
-        foreach (string candidate in known) if (File.Exists(candidate)) return candidate;
+        olderVersionFound = null;
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var candidates = new List<string>();
 
-        string path = Environment.GetEnvironmentVariable("PATH") ?? String.Empty;
-        foreach (string entry in path.Split(Path.PathSeparator))
+        Action<string> addCandidate = path =>
+        {
+            if (string.IsNullOrWhiteSpace(path)) return;
+            string full;
+            try
+            {
+                full = Path.GetFullPath(path.Trim().Trim('"'));
+            }
+            catch
+            {
+                return;
+            }
+            if (seen.Add(full)) candidates.Add(full);
+        };
+
+        string programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+        string programFilesX86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
+        string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+
+        if (!string.IsNullOrEmpty(programFiles)) addCandidate(Path.Combine(programFiles, "nodejs", "node.exe"));
+        if (!string.IsNullOrEmpty(programFilesX86)) addCandidate(Path.Combine(programFilesX86, "nodejs", "node.exe"));
+        if (!string.IsNullOrEmpty(local)) addCandidate(Path.Combine(local, "Programs", "nodejs", "node.exe"));
+
+        string pathEnv = Environment.GetEnvironmentVariable("PATH") ?? string.Empty;
+        foreach (string entry in pathEnv.Split(Path.PathSeparator))
         {
             string directory = entry.Trim().Trim('"');
             if (directory.Length == 0) continue;
-            string candidate = Path.Combine(directory, "node.exe");
-            if (File.Exists(candidate)) return candidate;
+            addCandidate(Path.Combine(directory, "node.exe"));
         }
+
+        foreach (string candidate in candidates)
+        {
+            if (!File.Exists(candidate)) continue;
+            string versionText;
+            int major = ReadNodeMajorVersion(candidate, out versionText);
+            if (major >= 18) return candidate;
+            if (major > 0 && olderVersionFound == null) olderVersionFound = versionText;
+        }
+
         return null;
+    }
+
+    private static int ReadNodeMajorVersion(string nodePath, out string versionText)
+    {
+        versionText = null;
+        try
+        {
+            var psi = new ProcessStartInfo
+            {
+                FileName = nodePath,
+                Arguments = "--version",
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                CreateNoWindow = true,
+                WindowStyle = ProcessWindowStyle.Hidden
+            };
+            using (Process proc = Process.Start(psi))
+            {
+                if (proc == null) return -1;
+                string output = proc.StandardOutput.ReadToEnd().Trim();
+                if (!proc.WaitForExit(3000) || proc.ExitCode != 0) return -1;
+                versionText = output;
+                string clean = output.StartsWith("v", StringComparison.OrdinalIgnoreCase)
+                    ? output.Substring(1)
+                    : output;
+                int dot = clean.IndexOf('.');
+                string majorPart = dot > 0 ? clean.Substring(0, dot) : clean;
+                int major;
+                return int.TryParse(majorPart, out major) ? major : -1;
+            }
+        }
+        catch
+        {
+            return -1;
+        }
+    }
+
+    private static void StopStaleGuiProcesses()
+    {
+        try
+        {
+            using (var searcher = new ManagementObjectSearcher("SELECT ProcessId, CommandLine FROM Win32_Process WHERE Name = 'node.exe'"))
+            using (ManagementObjectCollection results = searcher.Get())
+            {
+                foreach (ManagementObject obj in results)
+                {
+                    string cmd = obj["CommandLine"] as string;
+                    if (string.IsNullOrEmpty(cmd) || cmd.IndexOf("font-gui.js", StringComparison.OrdinalIgnoreCase) < 0)
+                    {
+                        continue;
+                    }
+                    object pidObj = obj["ProcessId"];
+                    if (pidObj == null) continue;
+                    int pid = Convert.ToInt32(pidObj);
+                    try
+                    {
+                        using (Process p = Process.GetProcessById(pid))
+                        {
+                            p.Kill();
+                            p.WaitForExit(1500);
+                        }
+                    }
+                    catch
+                    {
+                    }
+                }
+            }
+        }
+        catch
+        {
+        }
     }
 }

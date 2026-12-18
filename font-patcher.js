@@ -30,6 +30,14 @@ const {
   applyPatch,
   restorePatch,
 } = require('./font-core');
+const {
+  findManagerBinary,
+  resolveManagerPath,
+  checkManagerRunning,
+  getRegionStatus,
+  applyRegionPatch,
+  restoreRegionPatch,
+} = require('./region-patcher');
 
 function parseArgs(argv) {
   const result = {
@@ -41,6 +49,10 @@ function parseArgs(argv) {
     useNpx: false,
     version: false,
     help: false,
+    regionStatus: false,
+    regionPatch: false,
+    regionRestore: false,
+    regionPath: null,
     font: null,
     weight: null,
     size: null,
@@ -58,6 +70,11 @@ function parseArgs(argv) {
     else if (arg === '--save-only') result.saveOnly = true;
     else if (arg === '--yes' || arg === '-y') result.yes = true;
     else if (arg === '--use-npx') result.useNpx = true;
+    else if (arg === '--region-status') result.regionStatus = true;
+    else if (arg === '--region-patch') result.regionPatch = true;
+    else if (arg === '--region-restore') result.regionRestore = true;
+    else if (arg.startsWith('--region-path=')) result.regionPath = arg.slice('--region-path='.length);
+    else if (arg === '--region-path' && i + 1 < argv.length) result.regionPath = argv[++i];
     else if (arg.startsWith('--rtl=')) result.rtl = arg.slice('--rtl='.length);
     else if (arg === '--rtl-auto') result.rtl = 'auto';
     else if (arg === '--rtl') result.rtl = true;
@@ -106,6 +123,10 @@ Options:
   --yes, -y         Auto-confirm installing @electron/asar locally if missing
   --use-npx         Run @electron/asar via npx without installing locally
   --restore         Restore original app.asar from app.asar.backup
+  --region-status   Show Region Fix status for language_server.exe (Windows x64)
+  --region-patch    Apply local Region Fix to language_server.exe
+  --region-restore  Restore language_server.exe from .agybak backup
+  --region-path=<p> Custom path to Antigravity folder or language_server.exe
   --list            List available font families in ./fonts
   --status          Show Antigravity path, patch status, and current config
   --version, -v     Show CLI & patch schema version
@@ -134,6 +155,47 @@ async function main() {
   if (cliArgs.help) {
     printHelp();
     return;
+  }
+
+  if (cliArgs.regionStatus || cliArgs.regionPatch || cliArgs.regionRestore) {
+    const targetManager = cliArgs.regionPath
+      ? resolveManagerPath(cliArgs.regionPath)
+      : findManagerBinary();
+
+    if (cliArgs.regionStatus) {
+      const status = getRegionStatus(targetManager || cliArgs.regionPath);
+      if (!status.found) {
+        console.error('❌ Khata: file-e language_server.exe peyda nashod.');
+        process.exit(1);
+      }
+      const running = checkManagerRunning(status.managerPath);
+      console.log(`🔍 Masir-e language_server.exe: ${status.managerPath}`);
+      console.log(`📦 Noskhe-ye Antigravity: ${status.version || 'Namoshakhas'}`);
+      console.log(`🧩 Vaziat-e Region: ${status.state} (${status.architecture || 'unknown'})`);
+      console.log(`💾 Poshtiban (.agybak): ${status.backupExists ? 'Mojood ast' : 'Nist'}`);
+      console.log(`⚙️  Vaziat-e ejra: ${running.running ? `Dar hal-e ejra (PID ${running.pids.join(', ')})` : 'Baste'}`);
+      return;
+    }
+
+    if (!targetManager) {
+      console.error('❌ Khata: file-e language_server.exe peyda nashod.');
+      console.error('   Mitavanid masir ra ba --region-path="<path>" moshakhas konid.');
+      process.exit(1);
+    }
+
+    if (cliArgs.regionPatch) {
+      const res = applyRegionPatch(targetManager);
+      console.log(res.alreadyPatched
+        ? `ℹ️ Region patch az ghabl faal ast: ${res.status.managerPath}`
+        : `✅ Region patch ba movafaghiyat emal shod: ${res.status.managerPath}`);
+      return;
+    }
+
+    if (cliArgs.regionRestore) {
+      const res = restoreRegionPatch(targetManager);
+      console.log(`✅ language_server.exe ba movafaghiyat bazgardani shod: ${res.status.managerPath}`);
+      return;
+    }
   }
 
   const families = getFontFamilies(PROJECT_FONTS_DIR);

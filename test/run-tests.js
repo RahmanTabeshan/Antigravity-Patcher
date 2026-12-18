@@ -12,10 +12,12 @@ const {
   PROJECT_FONTS_DIR,
   buildCssFromSpec,
   buildInjectionCode,
+  findAsarPath,
   scanLocalFonts,
   getPatchStatus,
   applyPatch,
   restorePatch,
+  checkToolUpdate,
 } = require('../font-core');
 const {
   resolveManagerPath,
@@ -271,6 +273,64 @@ async function runTests() {
     assert.strictEqual(patchAgain.success, true);
     assert.strictEqual(restorePatch({ asarPath: dummyAsar }).success, true);
 
+    // 3b. Registry discovery for findAsarPath + backup safety guards on restorePatch + semver tag sorting
+    const customInstallRoot = path.join(tmpRoot, 'CustomAntigravity');
+    const customResources = path.join(customInstallRoot, 'resources');
+    fs.mkdirSync(customResources, { recursive: true });
+    const customAsar = path.join(customResources, 'app.asar');
+    await asar.createPackage(srcAppDir, customAsar);
+
+    const discoveredAsar = findAsarPath(null, {
+      platform: 'win32',
+      env: { LOCALAPPDATA: path.join(tmpRoot, 'empty-local'), PATH: '' },
+      execFileSync: () => [
+        'HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Antigravity',
+        '    DisplayName    REG_SZ    Antigravity',
+        `    InstallLocation    REG_SZ    ${customInstallRoot}`,
+      ].join('\r\n'),
+    });
+    assert.strictEqual(discoveredAsar, customAsar, 'findAsarPath must discover custom install root from Windows registry');
+
+    // Patch customAsar, then simulate an Antigravity update replacing app.asar -> restorePatch must refuse downgrade
+    await applyPatch({ asarPath: customAsar, fontsDir: PROJECT_FONTS_DIR });
+    const updatedSrcDir = path.join(tmpRoot, 'dummy-app-v2');
+    fs.mkdirSync(path.join(updatedSrcDir, 'dist'), { recursive: true });
+    fs.writeFileSync(path.join(updatedSrcDir, 'package.json'), JSON.stringify({ name: 'dummy', productName: 'Antigravity', version: '2.0.0' }));
+    fs.writeFileSync(path.join(updatedSrcDir, 'dist', 'main.js'), "'use strict';\nconsole.log('updated main v2');\n");
+    await asar.createPackage(updatedSrcDir, customAsar);
+
+    const updatedStatus = getPatchStatus(customAsar, PROJECT_FONTS_DIR);
+    assert.strictEqual(updatedStatus.asarUpdated, true, 'Updated app.asar must be detected');
+    assert.throws(
+      () => restorePatch({ asarPath: customAsar }),
+      /به‌روزرسانی شده/,
+      'restorePatch must refuse overwriting an updated Antigravity app.asar with an older backup'
+    );
+
+    // Re-patching after update refreshes backup, then corrupting/patching backup must also be rejected
+    await applyPatch({ asarPath: customAsar, fontsDir: PROJECT_FONTS_DIR });
+    const customBackup = customAsar + '.backup';
+    fs.copyFileSync(customAsar, customBackup); // backup is now patched!
+    assert.throws(
+      () => restorePatch({ asarPath: customAsar }),
+      /خودِ نسخهٔ پچ‌شده/,
+      'restorePatch must reject an already-patched app.asar.backup'
+    );
+
+    // Tag fallback in checkToolUpdate must select highest Semver tag, not first element
+    const updateCheck = await checkToolUpdate({
+      currentVersion: '1.10.2',
+      fetchJson: async (url) => {
+        if (url.includes('/releases/latest')) return { statusCode: 404, json: null };
+        return {
+          statusCode: 200,
+          json: [{ name: 'v1.9.0' }, { name: 'v1.12.0' }, { name: 'v1.10.2' }],
+        };
+      },
+    });
+    assert.strictEqual(updateCheck.status, 'update_available');
+    assert.strictEqual(updateCheck.latestVersion, '1.12.0', 'Tag fallback must sort by Semver');
+
     // 4. Isolated HTTP server tests (Region endpoints + CSRF protection)
     const server = createAppServer({ initialAsarPath: dummyAsar, initialManagerPath: exePath });
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -344,11 +404,21 @@ async function runTests() {
       assert.strictEqual(restoreHttp.json.status.patched, false);
       assert.strictEqual(restoreHttp.json.status.legacyPatched, false);
       assert.strictEqual(restoreHttp.json.status.hasBackup, false);
+
+      // Setting custom region path also syncs currentAsarPath when app.asar exists alongside it
+      const customBinDir = path.join(customResources, 'bin');
+      fs.mkdirSync(customBinDir, { recursive: true });
+      const customExe = path.join(customBinDir, 'language_server.exe');
+      fs.writeFileSync(customExe, peV1);
+      const syncRegionRes = await httpRequest(port, 'POST', '/api/region/path', { managerPath: customExe }, sameHeaders);
+      assert.strictEqual(syncRegionRes.status, 200);
+      const syncedStatusRes = await httpRequest(port, 'GET', '/api/status');
+      assert.strictEqual(syncedStatusRes.json.asarPath, customAsar, 'POST /api/region/path must sync currentAsarPath');
     } finally {
       await new Promise(resolve => server.close(resolve));
     }
 
-    // 5. CLI smoke checks
+    // 5. CLI smoke checks (including Region commands)
     {
       const { execFileSync } = require('child_process');
       const cliPath = path.join(__dirname, '..', 'font-patcher.js');
@@ -357,7 +427,14 @@ async function runTests() {
       const listOut = execFileSync(process.execPath, [cliPath, '--list'], { encoding: 'utf8' });
       assert(listOut.includes('Vazirmatn'), 'CLI --list must include Vazirmatn');
       const helpOut = execFileSync(process.execPath, [cliPath, '--help'], { encoding: 'utf8' });
-      assert(helpOut.includes('--restore') && helpOut.includes('--line-height'), 'CLI --help must list options');
+      assert(helpOut.includes('--restore') && helpOut.includes('--line-height') && helpOut.includes('--region-patch'), 'CLI --help must list font & region options');
+
+      const regStatusOut = execFileSync(process.execPath, [cliPath, '--region-status', '--region-path', exePath], { encoding: 'utf8' });
+      assert(regStatusOut.includes('patched'), 'CLI --region-status output');
+      const regRestoreOut = execFileSync(process.execPath, [cliPath, '--region-restore', '--region-path', exePath], { encoding: 'utf8' });
+      assert(regRestoreOut.includes('bazgardani'), 'CLI --region-restore output');
+      const regPatchOut = execFileSync(process.execPath, [cliPath, '--region-patch', '--region-path', exePath], { encoding: 'utf8' });
+      assert(regPatchOut.includes('Region patch'), 'CLI --region-patch output');
     }
 
     console.log('ALL ISOLATED TESTS PASSED!');

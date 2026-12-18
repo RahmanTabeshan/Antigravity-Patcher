@@ -26,6 +26,16 @@ $stageDir = Join-Path $OutputDir $stageName
 $zipPath = Join-Path $OutputDir "$stageName.zip"
 $shaPath = Join-Path $OutputDir "$stageName.zip.sha256"
 
+$launcherSource = Join-Path $projectRoot 'scripts\AntigravityLauncher.cs'
+$launcherExe = Join-Path $projectRoot 'Antigravity Patcher.exe'
+$cscPath = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+if ((Test-Path -LiteralPath $launcherSource -PathType Leaf) -and (Test-Path -LiteralPath $cscPath -PathType Leaf)) {
+    & $cscPath /nologo /target:winexe /optimize+ /platform:anycpu /reference:System.Windows.Forms.dll /reference:System.Management.dll "/out:$launcherExe" $launcherSource
+    if ($LASTEXITCODE -ne 0) {
+        throw "Failed to compile AntigravityLauncher.cs (exit code $LASTEXITCODE)."
+    }
+}
+
 $requiredFiles = @(
     'font-core.js',
     'font-gui.js',

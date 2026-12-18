@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.10.3] - 2026-12-18
+### Added
+- CLI support for Region Fix in `font-patcher.js` (`--region-status`, `--region-patch`, `--region-restore`, `--region-path=<path>`).
+- SHA-256 verification and `isValidUnpatchedAsarBackup()` safety checks on `app.asar` backups before restoring.
+- Regression tests for registry-based `findAsarPath()`, `restorePatch()` update/backup guards, Semver tag sorting in `checkToolUpdate()`, `POST /api/region/path` synchronization, and CLI Region commands.
+- `node --check region-patcher.js` to the `npm test` script.
+
+### Fixed
+- `findAsarPath()` now discovers custom Windows Antigravity installations via environment variables, Windows uninstall registry entries, standard folders, and `PATH`, matching `region-patcher.js`.
+- `restorePatch()` refuses to overwrite an externally updated `app.asar` with an older backup, and the GUI disables the Restore button when `asarUpdated` is true.
+- `sanitizeRuntimeRtl()` in injected Electron code now handles string values like `"false"`, `"off"`, `"ltr"`, and `"0"` consistently with `normalizeRtlMode()`, and `sanitizeRuntimeWeight()` supports named font weights.
+- `checkToolUpdate()` tag fallback now fetches up to 20 tags and selects the highest Semver tag instead of relying on tag order.
+- GUI `POST /api/region/path` now synchronizes `currentAsarPath` when `app.asar` exists alongside the selected installation, and GUI save/patch/restore responses refresh available fonts via a shared `syncStatusAndFonts()` helper.
+
+### Changed
+- Replaced the legacy `scripts/AntigravityLauncher.cs` with the full launcher source (Node.js 18+ version validation, stale `font-gui.js` process cleanup, non-zero exit code reporting, and `1.10.3.0` assembly metadata), compiled automatically by `scripts/build-portable.ps1` when `csc.exe` is available.
+
 ## [1.10.2] - 2026-12-18
 ### Fixed
 - Windows uninstall registry discovery now reads the same lowercase keys it writes (`displayname`, `installlocation`, `displayicon`), so Antigravity installations registered in the registry are actually detected.

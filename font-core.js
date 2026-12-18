@@ -1,8 +1,10 @@
 const { execFileSync, spawn } = require('child_process');
+const crypto = require('crypto');
 const fs = require('fs');
 const https = require('https');
 const os = require('os');
 const path = require('path');
+const { findRegistryInstallRoots, readAsarEntry } = require('./region-patcher');
 
 const PROJECT_FONTS_DIR = path.join(__dirname, 'fonts');
 const INJECTION_MARKER = '/* === ANTIGRAVITY FONT PATCHER === */';
@@ -20,7 +22,7 @@ function readPackageVersion() {
       return pkg.version.trim();
     }
   } catch (e) {}
-  return '1.10.2';
+  return '1.10.3';
 }
 
 const APP_VERSION = readPackageVersion();
@@ -246,11 +248,34 @@ function getFontWeightsByFamily(fontsDir = PROJECT_FONTS_DIR) {
   return result;
 }
 
+function resolveAsarCandidate(candidatePath) {
+  if (!candidatePath || !String(candidatePath).trim()) return null;
+  const resolved = path.resolve(String(candidatePath).trim().replace(/^"|"$/g, ''));
+  try {
+    if (!fs.existsSync(resolved)) return null;
+    const stat = fs.statSync(resolved);
+    if (stat.isFile()) {
+      return path.basename(resolved).toLowerCase() === 'app.asar' || resolved.toLowerCase().endsWith('.asar')
+        ? resolved
+        : null;
+    }
+    if (stat.isDirectory()) {
+      const direct = path.join(resolved, 'app.asar');
+      if (fs.existsSync(direct) && fs.statSync(direct).isFile()) return direct;
+      const nested = path.join(resolved, 'resources', 'app.asar');
+      if (fs.existsSync(nested) && fs.statSync(nested).isFile()) return nested;
+    }
+  } catch (e) {}
+  return null;
+}
+
 /**
- * Resolve Antigravity's app.asar path from an optional override or platform defaults.
+ * Resolve Antigravity's app.asar path from an optional override, standard defaults,
+ * environment variables, or Windows uninstall registry entries.
  */
-function findAsarPath(customPath) {
-  const candidateInput = (customPath || process.env.ANTIGRAVITY_ASAR || '').trim();
+function findAsarPath(customPath, options = {}) {
+  const env = options.env || process.env;
+  const candidateInput = (customPath || env.ANTIGRAVITY_ASAR || '').trim();
   if (candidateInput) {
     const resolved = path.resolve(candidateInput);
     if (fs.existsSync(resolved)) {
@@ -266,17 +291,59 @@ function findAsarPath(customPath) {
     return null;
   }
 
-  const platform = os.platform();
+  const platform = options.platform || os.platform();
   let candidates = [];
 
   if (platform === 'win32') {
-    const localAppData = process.env.LOCALAPPDATA || '';
+    const localAppData = env.LOCALAPPDATA || '';
     candidates = [
+      env.ANTIGRAVITY_PATH,
+      env.ANTIGRAVITY_INSTALL_PATH,
       path.join(localAppData, 'Programs', 'antigravity', 'resources', 'app.asar'),
       path.join(localAppData, 'Programs', 'Antigravity', 'resources', 'app.asar'),
       'C:\\Program Files\\Antigravity\\resources\\app.asar',
       'C:\\Program Files (x86)\\Antigravity\\resources\\app.asar',
-    ];
+    ].filter(Boolean);
+
+    for (const cand of candidates) {
+      const hit = resolveAsarCandidate(cand);
+      if (hit) return hit;
+    }
+
+    if (options.includeRegistry !== false) {
+      const regRoots = findRegistryInstallRoots({ platform, execFileSync: options.execFileSync });
+      for (const root of regRoots) {
+        const hit = resolveAsarCandidate(root);
+        if (hit) return hit;
+      }
+    }
+
+    const scanRoots = [
+      path.join(localAppData, 'Programs'),
+      env.PROGRAMFILES,
+      env['PROGRAMFILES(X86)'],
+      env.PROGRAMDATA,
+      env.APPDATA,
+    ].filter(Boolean);
+
+    for (const scanRoot of scanRoots) {
+      try {
+        for (const name of fs.readdirSync(scanRoot)) {
+          if (!name.toLowerCase().includes('antigravity')) continue;
+          const hit = resolveAsarCandidate(path.join(scanRoot, name));
+          if (hit) return hit;
+        }
+      } catch (e) {}
+    }
+
+    for (const entry of (env.PATH || '').split(path.delimiter)) {
+      const dir = entry.trim().replace(/^"|"$/g, '');
+      if (!dir) continue;
+      const hit = resolveAsarCandidate(dir) || resolveAsarCandidate(path.dirname(dir));
+      if (hit) return hit;
+    }
+
+    return null;
   } else if (platform === 'darwin') {
     candidates = [
       '/Applications/Antigravity.app/Contents/Resources/app.asar',
@@ -915,6 +982,23 @@ ${INJECTION_MARKER}
     }
 
     function sanitizeRuntimeWeight(val, fallback) {
+      if (val === undefined || val === null || val === '') return fallback;
+      if (typeof val === 'string') {
+        const lower = val.trim().toLowerCase();
+        const namedMap = {
+          thin: 100,
+          extralight: 200,
+          light: 300,
+          normal: 400,
+          regular: 400,
+          medium: 500,
+          semibold: 600,
+          bold: 700,
+          extrabold: 800,
+          black: 900,
+        };
+        if (namedMap[lower] !== undefined) return namedMap[lower];
+      }
       const n = Number(val);
       if (!Number.isFinite(n) || n < 100 || n > 900) return fallback;
       return Math.round(n / 100) * 100 || fallback;
@@ -927,8 +1011,15 @@ ${INJECTION_MARKER}
     }
 
     function sanitizeRuntimeRtl(val, fallback) {
-      if (val === undefined || val === null) return fallback;
-      if (typeof val === 'string' && val.trim().toLowerCase() === 'auto') return 'auto';
+      if (val === undefined || val === null || val === '') return fallback;
+      if (typeof val === 'boolean') return val;
+      if (typeof val === 'string') {
+        const lower = val.trim().toLowerCase();
+        if (lower === 'auto' || lower === 'smart') return 'auto';
+        if (lower === 'true' || lower === 'rtl' || lower === 'on' || lower === '1') return true;
+        if (lower === 'false' || lower === 'off' || lower === 'ltr' || lower === '0') return false;
+        return fallback;
+      }
       return Boolean(val);
     }
 
@@ -1179,6 +1270,46 @@ function findMainJs(workDir) {
   return found ? path.join(workDir, found) : null;
 }
 
+function sha256File(filePath) {
+  const hash = crypto.createHash('sha256');
+  hash.update(fs.readFileSync(filePath));
+  return hash.digest('hex');
+}
+
+function isValidUnpatchedAsarBackup(backupPath) {
+  let fd = null;
+  try {
+    fd = fs.openSync(backupPath, 'r');
+    const sizeBuf = Buffer.alloc(8);
+    if (fs.readSync(fd, sizeBuf, 0, 8, 0) !== 8) return { valid: false, reason: 'corrupt' };
+    const headerSize = sizeBuf.readUInt32LE(4);
+    if (headerSize < 8 || headerSize > 256 * 1024 * 1024) return { valid: false, reason: 'corrupt' };
+    const headerBuf = Buffer.alloc(headerSize);
+    if (fs.readSync(fd, headerBuf, 0, headerSize, 8) !== headerSize) return { valid: false, reason: 'corrupt' };
+    const stringSize = headerBuf.readUInt32LE(4);
+    if (stringSize <= 0 || 8 + stringSize > headerSize) return { valid: false, reason: 'corrupt' };
+    const header = JSON.parse(headerBuf.toString('utf8', 8, 8 + stringSize));
+    if (!header || typeof header !== 'object' || !header.files || typeof header.files !== 'object') {
+      return { valid: false, reason: 'corrupt' };
+    }
+  } catch (e) {
+    return { valid: false, reason: 'corrupt' };
+  } finally {
+    if (fd !== null) {
+      try { fs.closeSync(fd); } catch (e) {}
+    }
+  }
+
+  for (const candidate of ['dist/main.js', 'main.js']) {
+    const buf = readAsarEntry(backupPath, candidate);
+    if (buf && buf.toString('utf8').includes(INJECTION_MARKER)) {
+      return { valid: false, reason: 'already_patched' };
+    }
+  }
+
+  return { valid: true, reason: null };
+}
+
 function replaceFileSafely(sourceTemp, targetFile) {
   if (!fs.existsSync(sourceTemp) || fs.statSync(sourceTemp).size === 0) {
     throw new Error('بستهٔ تولیدشده وجود ندارد یا خالی است.');
@@ -1241,12 +1372,17 @@ function getPatchStatus(asarPath, fontsDir = PROJECT_FONTS_DIR) {
     ? Number(meta.schemaVersion || meta.version)
     : null;
   const patchedAppVersion = meta && typeof meta.appVersion === 'string' ? meta.appVersion : null;
-  const asarUpdated = Boolean(
+  let asarUpdated = Boolean(
     meta &&
     meta.patchedAsarSize &&
     currentAsarSize !== null &&
     currentAsarSize !== Number(meta.patchedAsarSize)
   );
+  if (!asarUpdated && meta && meta.patchedAsarHash && asarExists) {
+    try {
+      asarUpdated = sha256File(paths.asarPath) !== meta.patchedAsarHash;
+    } catch (e) {}
+  }
   const isCurrent = Boolean(schemaVer && schemaVer >= PATCH_SCHEMA_VERSION && !asarUpdated);
   const isOutdated = Boolean(
     asarUpdated ||
@@ -1335,6 +1471,9 @@ async function applyPatch({ asarPath, config, fontsDir = PROJECT_FONTS_DIR, stdi
     replaceFileSafely(paths.tempAsarPath, paths.asarPath);
 
     const patchedAsarSize = fs.statSync(paths.asarPath).size;
+    const patchedAsarHash = sha256File(paths.asarPath);
+    const backupAsarSize = fs.existsSync(paths.backupPath) ? fs.statSync(paths.backupPath).size : null;
+    const backupAsarHash = fs.existsSync(paths.backupPath) ? sha256File(paths.backupPath) : null;
     fs.writeFileSync(
       paths.metaPath,
       JSON.stringify(
@@ -1343,6 +1482,9 @@ async function applyPatch({ asarPath, config, fontsDir = PROJECT_FONTS_DIR, stdi
           schemaVersion: PATCH_SCHEMA_VERSION,
           version: PATCH_SCHEMA_VERSION,
           patchedAsarSize,
+          patchedAsarHash,
+          backupAsarSize,
+          backupAsarHash,
           patchedAt: new Date().toISOString(),
         },
         null,
@@ -1380,6 +1522,19 @@ function restorePatch({ asarPath, onLog = () => {}, allowWhileRunning = false } 
   const paths = getPaths(asarPath);
   if (!fs.existsSync(paths.backupPath)) {
     throw new Error('فایل پشتیبان (app.asar.backup) پیدا نشد.');
+  }
+
+  const status = getPatchStatus(paths.asarPath);
+  if (status.asarUpdated) {
+    throw new Error('نسخهٔ Antigravity به‌روزرسانی شده و فایل پشتیبان متعلق به نسخهٔ قبلی است؛ برای جلوگیری از بازگشت به نسخهٔ قدیمی، بازگردانی متوقف شد.');
+  }
+
+  const backupCheck = isValidUnpatchedAsarBackup(paths.backupPath);
+  if (!backupCheck.valid) {
+    if (backupCheck.reason === 'already_patched') {
+      throw new Error('فایل پشتیبان (app.asar.backup) خودِ نسخهٔ پچ‌شده است؛ برای جلوگیری از تداوم پچ یا خراب شدن فایل، بازگردانی متوقف شد.');
+    }
+    throw new Error('فایل پشتیبان (app.asar.backup) سالم نیست یا ساختار ASAR معتبری ندارد؛ بازگردانی متوقف شد.');
   }
 
   try {
@@ -1460,17 +1615,23 @@ async function checkToolUpdate(options = {}) {
     }
 
     if (relRes && relRes.statusCode === 404) {
-      const tagRes = await fetchJson(`https://api.github.com/repos/${repo}/tags?per_page=1`);
-      if (tagRes && tagRes.statusCode >= 200 && tagRes.statusCode < 300 && Array.isArray(tagRes.json) && tagRes.json.length > 0 && tagRes.json[0].name) {
-        const latestVersion = String(tagRes.json[0].name).trim().replace(/^v/i, '');
-        const updateAvailable = compareSemver(latestVersion, currentVersion) > 0;
-        return {
-          currentVersion,
-          latestVersion,
-          updateAvailable,
-          status: updateAvailable ? 'update_available' : 'up_to_date',
-          releaseUrl: `https://github.com/${repo}/releases/tag/${encodeURIComponent(tagRes.json[0].name)}`,
-        };
+      const tagRes = await fetchJson(`https://api.github.com/repos/${repo}/tags?per_page=20`);
+      if (tagRes && tagRes.statusCode >= 200 && tagRes.statusCode < 300 && Array.isArray(tagRes.json) && tagRes.json.length > 0) {
+        const semverTags = tagRes.json
+          .filter(t => t && t.name && parseSemver(String(t.name)))
+          .sort((a, b) => compareSemver(String(b.name), String(a.name)));
+        const bestTag = semverTags[0] || tagRes.json.find(t => t && t.name);
+        if (bestTag && bestTag.name) {
+          const latestVersion = String(bestTag.name).trim().replace(/^v/i, '');
+          const updateAvailable = compareSemver(latestVersion, currentVersion) > 0;
+          return {
+            currentVersion,
+            latestVersion,
+            updateAvailable,
+            status: updateAvailable ? 'update_available' : 'up_to_date',
+            releaseUrl: `https://github.com/${repo}/releases/tag/${encodeURIComponent(bestTag.name)}`,
+          };
+        }
       }
       return {
         currentVersion,

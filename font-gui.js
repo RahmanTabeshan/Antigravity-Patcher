@@ -1517,7 +1517,10 @@ ${guiFontFaces}
 
       btnPrimary.disabled = false;
       btnSecondary.disabled = false;
-      btnRestore.disabled = !status.hasBackup;
+      btnRestore.disabled = !status.hasBackup || Boolean(status.asarUpdated);
+      btnRestore.title = status.asarUpdated
+        ? 'Antigravity آپدیت شده است و فایل پشتیبان متعلق به نسخهٔ قبلی است.'
+        : '';
 
       if (status.patched) {
         btnPrimary.textContent = 'ذخیره تنظیمات';
@@ -1931,6 +1934,19 @@ ${guiFontFaces}
       document.getElementById('confirmBar').classList.remove('visible');
     }
 
+    function syncStatusAndFonts(status) {
+      if (!status) return;
+      if (Array.isArray(status.fonts)) {
+        allFonts = status.fonts;
+        fontWeightsMap = status.fontWeights || {};
+        fontCountEl.textContent = allFonts.length > 0 ? (allFonts.length + ' فونت') : 'فونتی یافت نشد';
+        fontSearch.classList.toggle('visible', allFonts.length > 8);
+        renderFontGrid(fontSearch.value);
+        renderWeightOptions();
+      }
+      renderStatusPanel(status);
+    }
+
     async function installAsarPackageClient() {
       isOperating = true;
       updateActionButtons(currentStatus || {});
@@ -1939,7 +1955,7 @@ ${guiFontFaces}
         const r = await fetch('/api/install-asar', { method: 'POST' });
         const res = await r.json();
         if (res.success) {
-          if (res.status) renderStatusPanel(res.status);
+          if (res.status) syncStatusAndFonts(res.status);
           showToast('✅ پکیج @electron/asar با موفقیت نصب شد.', 'success');
           return true;
         }
@@ -2022,7 +2038,7 @@ ${guiFontFaces}
             chatRtl: normalizeRtlClient(res.config.chatRtl),
             chatInputRtl: normalizeRtlClient(res.config.chatInputRtl),
           };
-          if (res.status) renderStatusPanel(res.status);
+          if (res.status) syncStatusAndFonts(res.status);
           updateDirtyState();
           const msg = res.status && res.status.patched
             ? '✅ تنظیمات ذخیره شد. برای اعمال تغییر، Antigravity را ری‌استارت کنید.'
@@ -2057,11 +2073,11 @@ ${guiFontFaces}
             chatRtl: normalizeRtlClient(res.config.chatRtl),
             chatInputRtl: normalizeRtlClient(res.config.chatInputRtl),
           };
-          if (res.status) renderStatusPanel(res.status);
+          if (res.status) syncStatusAndFonts(res.status);
           updateDirtyState();
           showToast('✅ پچ با موفقیت اعمال شد! حالا می‌توانید Antigravity را باز کنید.', 'success');
         } else {
-          if (res.status) renderStatusPanel(res.status);
+          if (res.status) syncStatusAndFonts(res.status);
           showToast('❌ خطا در پچ: ' + res.error, 'error');
         }
       } catch (e) {
@@ -2081,10 +2097,10 @@ ${guiFontFaces}
         const r = await fetch('/api/restore', { method: 'POST' });
         const res = await r.json();
         if (res.success) {
-          if (res.status) renderStatusPanel(res.status);
+          if (res.status) syncStatusAndFonts(res.status);
           showToast('✅ نسخه اصلی با موفقیت بازگردانی شد! Antigravity را دوباره باز کنید.', 'success');
         } else {
-          if (res.status) renderStatusPanel(res.status);
+          if (res.status) syncStatusAndFonts(res.status);
           showToast('❌ خطا در بازگردانی: ' + res.error, 'error');
         }
       } catch (e) {
@@ -2383,6 +2399,9 @@ function createAppServer({ initialAsarPath = null, initialManagerPath = null, fo
           return;
         }
         currentManagerPath = found;
+        const linkedResources = resolveResourcesDir(found);
+        const linkedAsar = linkedResources ? findAsarPath(linkedResources) : null;
+        if (linkedAsar) currentAsarPath = linkedAsar;
         sendJson(res, 200, { success: true, status: getRegionSnapshot() });
       } catch (e) {
         sendJson(res, e.statusCode || 500, { success: false, error: e.message });
