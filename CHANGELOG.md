@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.10.2] - 2026-12-18
+### Fixed
+- Windows uninstall registry discovery now reads the same lowercase keys it writes (`displayname`, `installlocation`, `displayicon`), so Antigravity installations registered in the registry are actually detected.
+- Restoring `app.asar` now removes the backup file, so the tool reports the app as unpatched instead of showing a stale "outdated patch" state and leaving Restore enabled.
+- Antigravity version is read directly from `app.asar` without requiring `@electron/asar`, so the Region tab shows the version even when the package is only available via npx.
+- GUI refresh (`به‌روزرسانی`) now keeps unsaved form edits instead of silently resetting them to the saved config.
+- Region tab uses an inline confirmation bar instead of the browser `window.confirm` dialog.
+- Region status resolves the Antigravity resources directory for all supported `language_server.exe` layouts.
+- User-facing core errors are now shown in Persian, consistent with the Region tab.
+
+### Added
+- Restored `scripts/build-portable.ps1` (portable ZIP builder), `.gitignore`, and `docs/gui-preview.png` (real GUI screenshot used by both READMEs).
+- `scripts/build-portable.ps1` now also writes a `.sha256` checksum file next to the portable ZIP.
+- `scripts/AntigravityLauncher.cs` source is tracked in the repository for reference.
+- Regression tests for registry discovery, dependency-free ASAR reading/version detection, post-restore status, GUI patch/save/restore endpoints, and CLI smoke checks.
+
+### Changed
+- Renamed the project to **Antigravity Patcher** (dropped "UI" and the version from the folder name): the launcher is now `Antigravity Patcher.exe` (version metadata `1.10.2.0`), the script launcher is `Antigravity-Patcher.vbs`, the GUI title/CLI banner/package name are `antigravity-patcher`, and README links point to the renamed `RahmanTabeshan/Antigravity-Patcher` repository.
+- README platform badge now clarifies that Region Fix is Windows x64 while font patching is cross-platform.
+
 ## [1.10.1] - 2026-12-17
 ### Changed
 - Discover Antigravity installations from standard folders, Windows uninstall registry entries, and PATH.

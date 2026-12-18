@@ -1,61 +1,99 @@
+[CmdletBinding()]
+param(
+    [string]$OutputDir
+)
+
 $ErrorActionPreference = 'Stop'
 
-$rootDir = Split-Path -Parent $PSScriptRoot
-$pkg = Get-Content -Path (Join-Path $rootDir 'package.json') -Raw | ConvertFrom-Json
-$version = $pkg.version
-
-$releaseDir = Join-Path $rootDir 'release'
-$stageDir = Join-Path $releaseDir "Antigravity-UI-Patcher-v$version-portable"
-$zipPath = Join-Path $releaseDir "Antigravity-UI-Patcher-v$version-portable.zip"
-
-if (Test-Path $stageDir) { Remove-Item -Recurse -Force $stageDir }
-if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
-New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
-
-$filesToCopy = @(
-  'font-core.js',
-  'font-gui.js',
-  'font-patcher.js',
-  'region-patcher.js',
-  'Antigravity-UI-Patcher.vbs',
-  'package.json',
-  'package-lock.json',
-  'README.md',
-  'README.en.md',
-  'LICENSE',
-  'CHANGELOG.md'
-)
-
-foreach ($f in $filesToCopy) {
-  $src = Join-Path $rootDir $f
-  if (Test-Path $src) {
-    Copy-Item -Path $src -Destination (Join-Path $stageDir $f) -Force
-  }
+$projectRoot = Split-Path -Parent $PSScriptRoot
+$packageJsonPath = Join-Path $projectRoot 'package.json'
+if (-not (Test-Path -LiteralPath $packageJsonPath -PathType Leaf)) {
+    throw "package.json not found at $packageJsonPath"
 }
 
-Copy-Item -Path (Join-Path $rootDir 'fonts') -Destination (Join-Path $stageDir 'fonts') -Recurse -Force
-
-$compilerCandidates = @(
-  (Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'),
-  (Join-Path $env:WINDIR 'Microsoft.NET\Framework\v4.0.30319\csc.exe')
-)
-$compiler = $compilerCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
-if (-not $compiler) { throw 'The Windows C# compiler (csc.exe) is required to build the GUI launcher.' }
-$launcherPath = Join-Path $stageDir 'Antigravity UI Patcher.exe'
-& $compiler /nologo /target:winexe "/out:$launcherPath" /reference:System.Windows.Forms.dll /reference:System.dll (Join-Path $PSScriptRoot 'AntigravityLauncher.cs')
-if ($LASTEXITCODE -ne 0) { throw "Launcher build failed with exit code $LASTEXITCODE" }
-
-Push-Location $stageDir
-try {
-  npm ci --omit=dev --no-audit --no-fund
-  if ($LASTEXITCODE -ne 0) {
-    throw "npm install failed with exit code $LASTEXITCODE"
-  }
-} finally {
-  Pop-Location
+$pkg = Get-Content -LiteralPath $packageJsonPath -Raw -Encoding UTF8 | ConvertFrom-Json
+$version = [string]$pkg.version
+if (-not $version) {
+    throw 'package.json has no version field.'
 }
 
-Compress-Archive -Path "$stageDir\*" -DestinationPath $zipPath -CompressionLevel Optimal
-Remove-Item -Recurse -Force $stageDir
+if (-not $OutputDir) {
+    $OutputDir = Join-Path $projectRoot 'release'
+}
 
-Write-Host "Portable package created (requires system Node.js >= 18): $zipPath"
+$stageName = "Antigravity-Patcher-v$version-portable"
+$stageDir = Join-Path $OutputDir $stageName
+$zipPath = Join-Path $OutputDir "$stageName.zip"
+$shaPath = Join-Path $OutputDir "$stageName.zip.sha256"
+
+$requiredFiles = @(
+    'font-core.js',
+    'font-gui.js',
+    'font-patcher.js',
+    'region-patcher.js',
+    'Antigravity Patcher.exe',
+    'Antigravity-Patcher.vbs',
+    'package.json',
+    'package-lock.json',
+    'README.md',
+    'README.en.md',
+    'CHANGELOG.md',
+    'LICENSE'
+)
+
+foreach ($file in $requiredFiles) {
+    $fullPath = Join-Path $projectRoot $file
+    if (-not (Test-Path -LiteralPath $fullPath -PathType Leaf)) {
+        throw "Required file is missing: $file"
+    }
+}
+
+$fontsDir = Join-Path $projectRoot 'fonts'
+if (-not (Test-Path -LiteralPath $fontsDir -PathType Container)) {
+    throw 'fonts/ directory is missing.'
+}
+
+# Node.js itself is NOT bundled (system prerequisite); only @electron/asar and its
+# dependencies are shipped from node_modules so patching works offline.
+$asarPackage = Join-Path $projectRoot 'node_modules\@electron\asar\package.json'
+if (-not (Test-Path -LiteralPath $asarPackage -PathType Leaf)) {
+    throw 'node_modules/@electron/asar is not installed. Run "npm install" before building the portable package.'
+}
+
+if (Test-Path -LiteralPath $stageDir) {
+    Remove-Item -LiteralPath $stageDir -Recurse -Force
+}
+if (Test-Path -LiteralPath $zipPath) {
+    Remove-Item -LiteralPath $zipPath -Force
+}
+if (Test-Path -LiteralPath $shaPath) {
+    Remove-Item -LiteralPath $shaPath -Force
+}
+
+New-Item -ItemType Directory -Path $stageDir -Force | Out-Null
+
+foreach ($file in $requiredFiles) {
+    Copy-Item -LiteralPath (Join-Path $projectRoot $file) -Destination (Join-Path $stageDir $file) -Force
+}
+
+Copy-Item -LiteralPath $fontsDir -Destination (Join-Path $stageDir 'fonts') -Recurse -Force
+Copy-Item -LiteralPath (Join-Path $projectRoot 'node_modules') -Destination (Join-Path $stageDir 'node_modules') -Recurse -Force
+
+$docsDir = Join-Path $projectRoot 'docs'
+if (Test-Path -LiteralPath $docsDir -PathType Container) {
+    Copy-Item -LiteralPath $docsDir -Destination (Join-Path $stageDir 'docs') -Recurse -Force
+}
+
+New-Item -ItemType Directory -Path $OutputDir -Force | Out-Null
+Compress-Archive -Path (Join-Path $stageDir '*') -DestinationPath $zipPath -CompressionLevel Optimal -Force
+
+$hash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+$shaLine = "$hash  $stageName.zip"
+Set-Content -LiteralPath $shaPath -Value $shaLine -Encoding ASCII -NoNewline
+
+$sizeMb = [Math]::Round((Get-Item -LiteralPath $zipPath).Length / 1MB, 2)
+Write-Host 'Portable package created:'
+Write-Host "  Folder: $stageDir"
+Write-Host "  ZIP   : $zipPath ($sizeMb MB)"
+Write-Host "  SHA256: $shaPath"
+Write-Host "  Hash  : $hash"

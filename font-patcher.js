@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Antigravity Font Patcher CLI (Synchronized with font-gui.js via font-core.js)
+ * Antigravity Patcher CLI (Synchronized with font-gui.js via font-core.js)
  * Font applies across the entire UI; font-size applies only to the conversation window.
  */
 
@@ -87,7 +87,7 @@ function parseArgs(argv) {
 }
 
 function printHelp() {
-  console.log(`Antigravity Font Patcher CLI v${APP_VERSION} (schema v${PATCH_SCHEMA_VERSION})
+  console.log(`Antigravity Patcher CLI v${APP_VERSION} (schema v${PATCH_SCHEMA_VERSION})
 
 Font applies to the entire Antigravity UI; font size applies only to the conversation window.
 
@@ -127,7 +127,7 @@ async function main() {
   const cliArgs = parseArgs(process.argv.slice(2));
 
   if (cliArgs.version) {
-    console.log(`antigravity-font-manager v${APP_VERSION} (patch schema v${PATCH_SCHEMA_VERSION})`);
+    console.log(`antigravity-patcher v${APP_VERSION} (patch schema v${PATCH_SCHEMA_VERSION})`);
     return;
   }
 

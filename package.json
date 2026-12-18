@@ -1,15 +1,15 @@
 {
-  "name": "antigravity-font-manager",
-  "version": "1.10.1",
+  "name": "antigravity-patcher",
+  "version": "1.10.2",
   "description": "Persian/Arabic typography manager and local Region fix GUI for Antigravity",
   "main": "font-core.js",
   "repository": {
     "type": "git",
-    "url": "https://github.com/RahmanTabeshan/Antigravity-UI-Patcher.git"
+    "url": "https://github.com/RahmanTabeshan/Antigravity-Patcher.git"
   },
-  "homepage": "https://github.com/RahmanTabeshan/Antigravity-UI-Patcher#readme",
+  "homepage": "https://github.com/RahmanTabeshan/Antigravity-Patcher#readme",
   "bin": {
-    "antigravity-font": "./font-patcher.js"
+    "antigravity-patcher": "./font-patcher.js"
   },
   "scripts": {
     "gui": "node font-gui.js",

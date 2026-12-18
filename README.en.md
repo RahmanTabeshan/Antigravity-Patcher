@@ -1,6 +1,6 @@
 <div align="center">
 
-# 🎨 Antigravity UI Patcher
+# 🎨 Antigravity Patcher
 
 ### Persian/Arabic Typography, Sizing, Line-Height & Bidirectional Layout Manager for **Antigravity**
 
@@ -9,19 +9,19 @@
   &nbsp;
   <img src="https://img.shields.io/badge/English-Active-0ea5e9?style=for-the-badge" alt="English Active" />
   &nbsp;
-  <a href="https://github.com/RahmanTabeshan/Antigravity-UI-Patcher/releases/latest"><img src="https://img.shields.io/badge/Download-Portable_ZIP-22c55e?style=for-the-badge" alt="Download Portable ZIP" /></a>
+  <a href="https://github.com/RahmanTabeshan/Antigravity-Patcher/releases/latest"><img src="https://img.shields.io/badge/Download-Portable_ZIP-22c55e?style=for-the-badge" alt="Download Portable ZIP" /></a>
 </p>
 
 <p>
-  <img src="https://img.shields.io/badge/Version-v1.10.1-38bdf8?style=flat-square" alt="Version v1.10.1" />
+  <img src="https://img.shields.io/badge/Version-v1.10.2-38bdf8?style=flat-square" alt="Version v1.10.2" />
   <img src="https://img.shields.io/badge/Node.js-18+-22c55e?style=flat-square&logo=node.js&logoColor=white" alt="Node.js 18+" />
-  <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-64748b?style=flat-square" alt="Platforms" />
+  <img src="https://img.shields.io/badge/Platform-Windows%20x64%20(Region)%20%C2%B7%20macOS%2FLinux%20(Fonts)-64748b?style=flat-square" alt="Platforms: Windows x64 (Region Fix) · macOS/Linux (Fonts)" />
   <img src="https://img.shields.io/badge/License-MIT-f59e0b?style=flat-square" alt="License MIT" />
 </p>
 
 <br />
 
-<img src="docs/gui-preview.png" alt="Antigravity UI Patcher GUI Preview" width="880" />
+<img src="docs/gui-preview.png" alt="Antigravity Patcher GUI Preview" width="880" />
 
 </div>
 
@@ -34,7 +34,7 @@
 - ↔️ **Split Conversation & Input Direction:** Choose `Default`, smart bidirectional `Auto (dir="auto")`, or `RTL` independently for the **conversation pane** and **chat input box**, keeping code blocks LTR.
 - 🔄 **Update & Process Checks:** Automatically detects when a re-patch is needed, checks GitHub Releases for newer tool versions, and blocks patching while **Antigravity** is running.
 - 🛡️ **Safe Backup & One-Click Restore:** Creates a backup prior to patching and supports restoring the original state at any time.
-- 🌐 **Region Fix:** Automatically detects **Antigravity**, applies the change from the GUI, and lets you restore it when needed.
+- 🌐 **Region Fix (Windows x64):** Automatically detects **Antigravity**, applies the change from the GUI, and lets you restore it when needed.
 
 > [!IMPORTANT]
 > **Note:** After every update of **Antigravity**, you need to re-run the patch.
@@ -51,8 +51,8 @@
 *No `npm install` or internet required during patching — required packages come pre-bundled.*
 
 1. Install **Node.js 18+** on Windows. Node.js is a system prerequisite and is not included in the package.
-2. Download the latest ZIP from [Releases](https://github.com/RahmanTabeshan/Antigravity-UI-Patcher/releases/latest) and extract all files together.
-3. Run `Antigravity UI Patcher.exe` from the extracted folder.
+2. Download the latest ZIP from [Releases](https://github.com/RahmanTabeshan/Antigravity-Patcher/releases/latest) and extract all files together.
+3. Run `Antigravity Patcher.exe` from the extracted folder.
 4. Choose the **Fonts & Appearance** or **Region Fix** tab. Close **Antigravity** before applying or restoring changes.
 
 ### 💻 Option 2: Run from Source
@@ -60,13 +60,13 @@
 *If required dependencies are missing, the tool asks for your permission before installing them.*
 
 ```bash
-git clone https://github.com/RahmanTabeshan/Antigravity-UI-Patcher.git
-cd Antigravity-UI-Patcher
+git clone https://github.com/RahmanTabeshan/Antigravity-Patcher.git
+cd Antigravity-Patcher
 npm install   # optional
 npm run gui
 ```
 
-> On Windows, you can also launch `Antigravity-UI-Patcher.vbs` directly.
+> On Windows, you can also launch `Antigravity-Patcher.vbs` directly.
 
 ---
 

@@ -1,6 +1,6 @@
 <div align="center">
 
-# 🎨 Antigravity UI Patcher
+# 🎨 Antigravity Patcher
 
 ### مدیریت هوشمند فونت‌های فارسی، اندازه، فاصله خطوط و راست‌چین در **Antigravity**
 
@@ -9,19 +9,19 @@
   &nbsp;
   <a href="README.en.md"><img src="https://img.shields.io/badge/Language-English-1e293b?style=for-the-badge" alt="English Version" /></a>
   &nbsp;
-  <a href="https://github.com/RahmanTabeshan/Antigravity-UI-Patcher/releases/latest"><img src="https://img.shields.io/badge/Download-Portable_ZIP-22c55e?style=for-the-badge" alt="Download Portable ZIP" /></a>
+  <a href="https://github.com/RahmanTabeshan/Antigravity-Patcher/releases/latest"><img src="https://img.shields.io/badge/Download-Portable_ZIP-22c55e?style=for-the-badge" alt="Download Portable ZIP" /></a>
 </p>
 
 <p>
-  <img src="https://img.shields.io/badge/Version-v1.10.1-38bdf8?style=flat-square" alt="Version v1.10.1" />
+  <img src="https://img.shields.io/badge/Version-v1.10.2-38bdf8?style=flat-square" alt="Version v1.10.2" />
   <img src="https://img.shields.io/badge/Node.js-18+-22c55e?style=flat-square&logo=node.js&logoColor=white" alt="Node.js 18+" />
-  <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-64748b?style=flat-square" alt="Platforms" />
+  <img src="https://img.shields.io/badge/Platform-Windows%20x64%20(Region)%20%C2%B7%20macOS%2FLinux%20(Fonts)-64748b?style=flat-square" alt="Platforms: Windows x64 (Region Fix) · macOS/Linux (Fonts)" />
   <img src="https://img.shields.io/badge/License-MIT-f59e0b?style=flat-square" alt="License MIT" />
 </p>
 
 <br />
 
-<img src="docs/gui-preview.png" alt="نمای رابط کاربری مدیریت فونت Antigravity" width="880" />
+<img src="docs/gui-preview.png" alt="نمای رابط کاربری Antigravity Patcher" width="880" />
 
 </div>
 
@@ -36,7 +36,7 @@
 - ↔️ **جهت‌دهی جداگانه گفتگو و کادر چت:** انتخاب مستقل `پیش‌فرض`، `خودکار` یا <code dir="ltr">RTL</code> برای پنجره گفتگو و کادر تایپ چت، در حالی که کدها همیشه چپ‌چین می‌مانند.
 - 🔄 **بررسی آپدیت و وضعیت اجرا:** تشخیص خودکار نیاز به پچ مجدد، بررسی نسخه جدید از <bdi dir="ltr">GitHub Releases</bdi> و جلوگیری از پچ هنگام باز بودن **Antigravity**.
 - 🛡️ **پشتیبان‌گیری و بازگردانی (Restore):** ذخیره نسخه پشتیبان پیش از اعمال پچ و بازگردانی یک‌کلیکی به حالت اولیه.
-- 🌐 **رفع خطای Region:** شناسایی خودکار **Antigravity**، اعمال تغییر و امکان بازگردانی آن از رابط گرافیکی.
+- 🌐 **رفع خطای Region (ویندوز x64):** شناسایی خودکار **Antigravity**، اعمال تغییر و امکان بازگردانی آن از رابط گرافیکی.
 
 </div>
 
@@ -61,8 +61,8 @@
 *بدون نیاز به <code dir="ltr">npm install</code> یا اینترنت — همه پکیج‌های مورد نیاز از قبل آماده است.*
 
 1. <code dir="ltr">Node.js 18+</code> را روی ویندوز نصب کنید؛ Node همراه فایل‌های برنامه نیست.
-2. فایل ZIP نسخهٔ جدید را از [بخش Releases](https://github.com/RahmanTabeshan/Antigravity-UI-Patcher/releases/latest) دانلود و تمام محتویات آن را با هم استخراج کنید.
-3. فایل <code dir="ltr">Antigravity UI Patcher.exe</code> را از پوشهٔ استخراج‌شده اجرا کنید.
+2. فایل ZIP نسخهٔ جدید را از [بخش Releases](https://github.com/RahmanTabeshan/Antigravity-Patcher/releases/latest) دانلود و تمام محتویات آن را با هم استخراج کنید.
+3. فایل <code dir="ltr">Antigravity Patcher.exe</code> را از پوشهٔ استخراج‌شده اجرا کنید.
 4. از تب‌های «فونت و ظاهر» و «رفع خطای Region» برای انتخاب عملیات استفاده کنید. پیش از اعمال تغییرات، **Antigravity** را ببندید.
 
 ### 💻 روش ۲: اجرا از سورس گیت‌هاب
@@ -74,8 +74,8 @@
 <div dir="ltr" align="left">
 
 ```bash
-git clone https://github.com/RahmanTabeshan/Antigravity-UI-Patcher.git
-cd Antigravity-UI-Patcher
+git clone https://github.com/RahmanTabeshan/Antigravity-Patcher.git
+cd Antigravity-Patcher
 npm install
 npm run gui
 ```
@@ -84,7 +84,7 @@ npm run gui
 
 <div dir="rtl" align="right">
 
-<p dir="rtl" align="right">💡 اگر فایل اجرایی را اجرا نمی‌کنید، در ویندوز می‌توانید فایل <code dir="ltr">Antigravity-UI-Patcher.vbs</code> را باز کنید.</p>
+<p dir="rtl" align="right">💡 اگر فایل اجرایی را اجرا نمی‌کنید، در ویندوز می‌توانید فایل <code dir="ltr">Antigravity-Patcher.vbs</code> را باز کنید.</p>
 
 </div>
 

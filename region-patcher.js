@@ -69,6 +69,60 @@ function compareVersionStrings(a, b) {
 }
 
 /**
+ * Read a single file entry from an Electron ASAR archive without external dependencies.
+ * Returns a Buffer, or null when the entry is missing, unpacked, or the archive is invalid.
+ */
+function readAsarEntry(asarPath, entryPath) {
+  let fd = null;
+  try {
+    fd = fs.openSync(asarPath, 'r');
+    const sizeBuf = Buffer.alloc(8);
+    if (fs.readSync(fd, sizeBuf, 0, 8, 0) !== 8) return null;
+    const headerSize = sizeBuf.readUInt32LE(4);
+    if (headerSize < 8 || headerSize > 256 * 1024 * 1024) return null;
+
+    const headerBuf = Buffer.alloc(headerSize);
+    let headerRead = 0;
+    while (headerRead < headerSize) {
+      const n = fs.readSync(fd, headerBuf, headerRead, headerSize - headerRead, 8 + headerRead);
+      if (n <= 0) break;
+      headerRead += n;
+    }
+    if (headerRead !== headerSize) return null;
+
+    const stringSize = headerBuf.readUInt32LE(4);
+    if (stringSize <= 0 || 8 + stringSize > headerSize) return null;
+    const header = JSON.parse(headerBuf.toString('utf8', 8, 8 + stringSize));
+
+    const parts = String(entryPath || '').split('/').filter(Boolean);
+    if (parts.length === 0) return null;
+    let node = header;
+    for (const part of parts) {
+      if (!node || !node.files || !Object.prototype.hasOwnProperty.call(node.files, part)) return null;
+      node = node.files[part];
+    }
+    if (!node || node.unpacked || node.link || typeof node.offset !== 'string' || typeof node.size !== 'number') return null;
+
+    const dataOffset = 8 + headerSize + Number(node.offset);
+    if (!Number.isFinite(dataOffset) || dataOffset < 0 || node.size < 0) return null;
+    const data = Buffer.alloc(node.size);
+    let dataRead = 0;
+    while (dataRead < node.size) {
+      const n = fs.readSync(fd, data, dataRead, node.size - dataRead, dataOffset + dataRead);
+      if (n <= 0) break;
+      dataRead += n;
+    }
+    return dataRead === node.size ? data : null;
+  } catch (_) {
+    return null;
+  } finally {
+    if (fd !== null) {
+      try { fs.closeSync(fd); } catch (_) {}
+    }
+  }
+}
+
+/**
  * Read Antigravity's version from its own app package, rather than guessing it
  * from the language server's PE version fields (which are often empty).
  */
@@ -110,8 +164,8 @@ function readAntigravityVersion(managerPath) {
   for (const asarPath of asarPaths) {
     try {
       if (!fs.existsSync(asarPath)) continue;
-      const asar = require('@electron/asar');
-      version = acceptPackage(asar.extractFile(asarPath, 'package.json'));
+      const raw = readAsarEntry(asarPath, 'package.json');
+      if (raw) version = acceptPackage(raw);
       if (version) break;
     } catch (_) {}
   }
@@ -135,8 +189,10 @@ function readAntigravityVersion(managerPath) {
  * Registry data is only used to locate candidate directories; the binary is
  * still validated by resolveManagerPath before it is returned.
  */
-function findRegistryInstallRoots() {
-  if (process.platform !== 'win32') return [];
+function findRegistryInstallRoots(options = {}) {
+  const platform = options.platform || process.platform;
+  if (platform !== 'win32') return [];
+  const execFn = options.execFileSync || execFileSync;
 
   const uninstallKeys = [
     'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall',
@@ -146,11 +202,11 @@ function findRegistryInstallRoots() {
   const roots = new Set();
   const expandEnv = value => String(value || '').replace(/%([^%]+)%/g, (match, name) => process.env[name] || match);
   const addEntry = entry => {
-    if (!entry || !/antigravity/i.test(entry.displayName || '')) return;
-    const installLocation = expandEnv(entry.installLocation).trim().replace(/^"|"$/g, '');
+    if (!entry || !/antigravity/i.test(entry.displayname || '')) return;
+    const installLocation = expandEnv(entry.installlocation).trim().replace(/^"|"$/g, '');
     if (installLocation && !/%[^%]+%/.test(installLocation)) roots.add(installLocation);
 
-    const iconValue = expandEnv(entry.displayIcon).trim();
+    const iconValue = expandEnv(entry.displayicon).trim();
     const iconMatch = iconValue.match(/^"([^\"]+\.exe)"/i) || iconValue.match(/^(.+?\.exe)(?:,\s*-?\d+)?$/i);
     if (iconMatch) roots.add(path.dirname(iconMatch[1]));
   };
@@ -158,7 +214,7 @@ function findRegistryInstallRoots() {
   for (const key of uninstallKeys) {
     let output = '';
     try {
-      output = execFileSync('reg.exe', ['query', key, '/s'], {
+      output = execFn('reg.exe', ['query', key, '/s'], {
         encoding: 'utf8',
         windowsHide: true,
         timeout: 4000,
@@ -174,7 +230,7 @@ function findRegistryInstallRoots() {
       const trimmed = line.trim();
       if (/^HKEY_[^\r\n]+$/i.test(trimmed)) {
         flush();
-        entry = { displayName: '', installLocation: '', displayIcon: '' };
+        entry = { displayname: '', installlocation: '', displayicon: '' };
         continue;
       }
       if (!entry) continue;
@@ -808,6 +864,9 @@ function restoreRegionPatch(inputPath) {
 module.exports = {
   findManagerBinary,
   resolveManagerPath,
+  findRegistryInstallRoots,
+  readAsarEntry,
+  readAntigravityVersion,
   parsePeInfo,
   inspectBuffer,
   checkManagerRunning,

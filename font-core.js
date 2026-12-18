@@ -20,7 +20,7 @@ function readPackageVersion() {
       return pkg.version.trim();
     }
   } catch (e) {}
-  return '1.10.1';
+  return '1.10.2';
 }
 
 const APP_VERSION = readPackageVersion();
@@ -387,7 +387,7 @@ function checkAntigravityRunning(asarPath, options = {}) {
 function sanitizeFontValue(value, fallback, strict = false) {
   if (value === undefined || value === null) return fallback;
   if (typeof value !== 'string') {
-    if (strict) throw new Error('Font name must be a string.');
+    if (strict) throw new Error('نام فونت باید یک رشته باشد.');
     return fallback;
   }
 
@@ -395,7 +395,7 @@ function sanitizeFontValue(value, fallback, strict = false) {
   if (!trimmed) return fallback;
 
   if (/[{};:<>\r\n\\"']/.test(trimmed)) {
-    if (strict) throw new Error('Font name contains invalid characters.');
+    if (strict) throw new Error('نام فونت شامل کاراکترهای غیرمجاز است.');
     return fallback;
   }
   return trimmed;
@@ -407,13 +407,13 @@ function normalizeFontSize(value, fallback = DEFAULT_CONFIG.uiFontSize, strict =
   const raw = String(value).trim();
   const match = raw.match(/^(\d+(?:\.\d+)?)\s*(?:px)?$/i);
   if (!match) {
-    if (strict) throw new Error(`Invalid font size: "${raw}". Expected a number between ${MIN_FONT_SIZE} and ${MAX_FONT_SIZE}.`);
+    if (strict) throw new Error(`اندازهٔ فونت نامعتبر است: "${raw}". عددی بین ${MIN_FONT_SIZE} تا ${MAX_FONT_SIZE} وارد کنید.`);
     return fallback;
   }
 
   const num = Number(match[1]);
   if (!Number.isFinite(num) || num < MIN_FONT_SIZE || num > MAX_FONT_SIZE) {
-    if (strict) throw new Error(`Font size must be between ${MIN_FONT_SIZE} and ${MAX_FONT_SIZE}.`);
+    if (strict) throw new Error(`اندازهٔ فونت باید بین ${MIN_FONT_SIZE} تا ${MAX_FONT_SIZE} باشد.`);
     return fallback;
   }
 
@@ -442,7 +442,7 @@ function normalizeFontWeight(value, fallback = DEFAULT_CONFIG.uiFontWeight, stri
 
   const num = Number(String(value).trim());
   if (!Number.isFinite(num) || num < 100 || num > 900) {
-    if (strict) throw new Error(`Invalid font weight: "${value}". Expected a weight between 100 and 900.`);
+    if (strict) throw new Error(`وزن فونت نامعتبر است: "${value}". مقداری بین 100 تا 900 وارد کنید.`);
     return fallback;
   }
 
@@ -457,7 +457,7 @@ function normalizeLineHeight(value, fallback = DEFAULT_CONFIG.chatLineHeight, st
   const num = Number(raw);
   if (!Number.isFinite(num) || num < MIN_LINE_HEIGHT || num > MAX_LINE_HEIGHT) {
     if (strict) {
-      throw new Error(`Invalid line height: "${value}". Expected a number between ${MIN_LINE_HEIGHT} and ${MAX_LINE_HEIGHT}.`);
+      throw new Error(`فاصلهٔ خط نامعتبر است: "${value}". عددی بین ${MIN_LINE_HEIGHT} تا ${MAX_LINE_HEIGHT} وارد کنید.`);
     }
     return fallback;
   }
@@ -472,7 +472,7 @@ function normalizeRtlMode(value, fallback = false, strict = false) {
   if (lower === 'true' || lower === 'rtl' || lower === 'on' || lower === '1') return true;
   if (lower === 'false' || lower === 'off' || lower === 'ltr' || lower === '0') return false;
   if (strict) {
-    throw new Error(`Invalid RTL mode: "${value}". Expected false, true, or "auto".`);
+    throw new Error(`حالت جهت نامعتبر است: "${value}". مقدار false، true یا "auto" مجاز است.`);
   }
   return fallback;
 }
@@ -507,7 +507,7 @@ function loadConfig(asarPath) {
 }
 
 function saveConfig(asarPath, rawConfig) {
-  if (!asarPath) throw new Error('Antigravity app.asar path not found.');
+  if (!asarPath) throw new Error('مسیر app.asar آنتی‌گراویتی پیدا نشد.');
   const { configPath } = getPaths(asarPath);
   const current = loadConfig(asarPath);
   const merged = {
@@ -1181,7 +1181,7 @@ function findMainJs(workDir) {
 
 function replaceFileSafely(sourceTemp, targetFile) {
   if (!fs.existsSync(sourceTemp) || fs.statSync(sourceTemp).size === 0) {
-    throw new Error('Generated archive is missing or empty.');
+    throw new Error('بستهٔ تولیدشده وجود ندارد یا خالی است.');
   }
 
   if (fs.existsSync(targetFile)) {
@@ -1280,16 +1280,16 @@ function getPatchStatus(asarPath, fontsDir = PROJECT_FONTS_DIR) {
  */
 async function applyPatch({ asarPath, config, fontsDir = PROJECT_FONTS_DIR, stdio = 'pipe', onLog = () => {}, allowWhileRunning = false } = {}) {
   if (!asarPath || !fs.existsSync(asarPath)) {
-    throw new Error('File app.asar peyda nashod.');
+    throw new Error('فایل app.asar پیدا نشد.');
   }
 
   if (!allowWhileRunning && checkAntigravityRunning(asarPath).running) {
-    throw new Error('Antigravity dar hal-e ejra ast. Lotfan ebteda barname ra kamelan bebandid va dobare talash konid.');
+    throw new Error('Antigravity در حال اجراست. لطفاً ابتدا برنامه را کاملاً ببندید و دوباره تلاش کنید.');
   }
 
   const fontEntries = scanLocalFonts(fontsDir);
   if (fontEntries.length === 0) {
-    throw new Error('Hich font-e .ttf ya .otf dar folder fonts peyda nashod.');
+    throw new Error('هیچ فایل فونتی (.ttf یا .otf) در پوشهٔ fonts پیدا نشد.');
   }
 
   const paths = getPaths(asarPath);
@@ -1319,7 +1319,7 @@ async function applyPatch({ asarPath, config, fontsDir = PROJECT_FONTS_DIR, stdi
 
     const mainJsPath = findMainJs(paths.workDir);
     if (!mainJsPath) {
-      throw new Error('File main.js dar baste-ye app.asar peyda nashod.');
+      throw new Error('فایل main.js در بستهٔ app.asar پیدا نشد.');
     }
 
     onLog(`📝 Taghrigh-e code dar: ${mainJsPath}`);
@@ -1366,25 +1366,26 @@ async function applyPatch({ asarPath, config, fontsDir = PROJECT_FONTS_DIR, stdi
 }
 
 /**
- * Restore app.asar from app.asar.backup and clean up copied font resources.
+ * Restore app.asar from app.asar.backup and clean up the backup, patch metadata, and copied font resources.
  */
 function restorePatch({ asarPath, onLog = () => {}, allowWhileRunning = false } = {}) {
   if (!asarPath || !fs.existsSync(asarPath)) {
-    throw new Error('File app.asar peyda nashod.');
+    throw new Error('فایل app.asar پیدا نشد.');
   }
 
   if (!allowWhileRunning && checkAntigravityRunning(asarPath).running) {
-    throw new Error('Antigravity dar hal-e ejra ast. Lotfan ebteda barname ra kamelan bebandid va dobare talash konid.');
+    throw new Error('Antigravity در حال اجراست. لطفاً ابتدا برنامه را کاملاً ببندید و دوباره تلاش کنید.');
   }
 
   const paths = getPaths(asarPath);
   if (!fs.existsSync(paths.backupPath)) {
-    throw new Error('File-e poshtiban (app.asar.backup) peyda nashod.');
+    throw new Error('فایل پشتیبان (app.asar.backup) پیدا نشد.');
   }
 
   try {
     fs.copyFileSync(paths.backupPath, paths.tempAsarPath);
     replaceFileSafely(paths.tempAsarPath, paths.asarPath);
+    fs.rmSync(paths.backupPath, { force: true });
     fs.rmSync(paths.targetFontsDir, { recursive: true, force: true });
     fs.rmSync(paths.metaPath, { force: true });
     fs.rmSync(paths.inspectPath, { force: true });
@@ -1405,7 +1406,7 @@ function getRepositorySlug() {
       if (m) return m[1];
     }
   } catch (e) {}
-  return 'RahmanTabeshan/Antigravity-UI-Patcher';
+  return 'RahmanTabeshan/Antigravity-Patcher';
 }
 
 function fetchHttpsJson(url, timeoutMs = 5000) {
@@ -1415,7 +1416,7 @@ function fetchHttpsJson(url, timeoutMs = 5000) {
       {
         timeout: timeoutMs,
         headers: {
-          'User-Agent': `antigravity-font-manager/${APP_VERSION}`,
+          'User-Agent': `antigravity-patcher/${APP_VERSION}`,
           Accept: 'application/vnd.github+json',
         },
       },

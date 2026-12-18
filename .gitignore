@@ -1,9 +1,10 @@
 node_modules/
+release/
+runtime/
+node.exe
 *.log
 .DS_Store
 Thumbs.db
 app_working/
 app.asar.tmp
-release/
-runtime/
-node.exe
+.workbuddy-ai/

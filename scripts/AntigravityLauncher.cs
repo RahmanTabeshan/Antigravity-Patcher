@@ -1,3 +1,7 @@
+// Legacy minimal launcher source, kept for reference.
+// The shipped `Antigravity Patcher.exe` is prebuilt: it additionally validates the installed
+// Node.js version (>= 18), reports non-zero exit codes, and stops stale font-gui.js servers
+// before launching a fresh instance. Branding strings: "Antigravity Patcher" / "Antigravity Patcher.exe".
 using System;
 using System.Diagnostics;
 using System.IO;
@@ -12,14 +16,14 @@ internal static class AntigravityLauncher
         string gui = Path.Combine(folder, "font-gui.js");
         if (!File.Exists(gui))
         {
-            MessageBox.Show("فایل‌های برنامه پیدا نشدند. فایل اجرایی را از پوشهٔ کامل برنامه اجرا کنید.", "Antigravity UI Patcher", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            MessageBox.Show("فایل‌های برنامه پیدا نشدند. فایل اجرایی را از پوشهٔ کامل برنامه اجرا کنید.", "Antigravity Patcher", MessageBoxButtons.OK, MessageBoxIcon.Error);
             return;
         }
 
         string node = FindNode();
         if (node == null)
         {
-            MessageBox.Show("Node.js نسخهٔ 18 یا بالاتر روی سیستم پیدا نشد. ابتدا Node.js را نصب کنید.", "Antigravity UI Patcher", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            MessageBox.Show("Node.js نسخهٔ 18 یا بالاتر روی سیستم پیدا نشد. ابتدا Node.js را نصب کنید.", "Antigravity Patcher", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
 
@@ -38,7 +42,7 @@ internal static class AntigravityLauncher
         }
         catch (Exception ex)
         {
-            MessageBox.Show("برنامه اجرا نشد: " + ex.Message, "Antigravity UI Patcher", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            MessageBox.Show("برنامه اجرا نشد: " + ex.Message, "Antigravity Patcher", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
     }
 

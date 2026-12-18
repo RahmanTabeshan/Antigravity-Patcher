@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Antigravity Font GUI (Synchronized with font-patcher.js via font-core.js)
+ * Antigravity Patcher GUI (Synchronized with font-patcher.js via font-core.js)
  * Ravesh-e estefade: node font-gui.js [--port=4545] [--asar=<path>] [--no-open]
  */
 
@@ -72,7 +72,7 @@ function buildHtmlPage(fontsDir = PROJECT_FONTS_DIR) {
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Antigravity UI Patcher v${APP_VERSION}</title>
+  <title>Antigravity Patcher v${APP_VERSION}</title>
   <style>
 ${guiFontFaces}
 
@@ -1140,6 +1140,14 @@ ${guiFontFaces}
           پیش از اعمال یا بازگردانی تغییر، Antigravity را ببندید. این ابزار فقط تنظیمات محلی را تغییر می‌دهد و دسترسی حساب شما را تغییر نمی‌دهد.
         </div>
 
+        <div id="regionConfirmBar" class="confirm-bar">
+          <div id="regionConfirmText"></div>
+          <div class="confirm-actions">
+            <button type="button" id="regionConfirmYes" class="btn-primary" onclick="runRegionConfirm()">تأیید و ادامه</button>
+            <button type="button" class="btn-secondary" onclick="cancelRegionConfirm()">انصراف</button>
+          </div>
+        </div>
+
         <div class="region-actions">
           <button type="button" id="regionApplyButton" class="btn-primary btn-region-primary" onclick="confirmRegionAction('patch')" disabled>اعمال پچ Region</button>
           <button type="button" id="regionRestoreButton" class="btn-region-restore" onclick="confirmRegionAction('restore')" disabled>بازگردانی نسخهٔ اصلی</button>
@@ -1210,16 +1218,41 @@ ${guiFontFaces}
       return Math.round(n * 100) / 100;
     }
 
-    function updateDirtyState() {
+    function isFormDirty() {
       const curSize = clampSize(sizeInput.value) + 'px';
-      const dirty =
+      return (
         selectedFont !== savedSnapshot.uiFont ||
         Number(selectedWeight) !== Number(savedSnapshot.uiFontWeight || 400) ||
         curSize !== savedSnapshot.uiFontSize ||
         Number(selectedLineHeight) !== Number(savedSnapshot.chatLineHeight || 1.65) ||
         selectedChatRtl !== normalizeRtlClient(savedSnapshot.chatRtl) ||
-        selectedInputRtl !== normalizeRtlClient(savedSnapshot.chatInputRtl);
-      dirtyBar.classList.toggle('visible', dirty);
+        selectedInputRtl !== normalizeRtlClient(savedSnapshot.chatInputRtl)
+      );
+    }
+
+    function updateDirtyState() {
+      dirtyBar.classList.toggle('visible', isFormDirty());
+    }
+
+    function captureFormState() {
+      return {
+        font: selectedFont,
+        weight: selectedWeight,
+        size: clampSize(sizeInput.value),
+        lineHeight: selectedLineHeight,
+        chatRtl: selectedChatRtl,
+        inputRtl: selectedInputRtl,
+      };
+    }
+
+    function restoreFormState(state) {
+      if (!state) return;
+      if (state.font && allFonts.includes(state.font)) selectedFont = state.font;
+      selectedWeight = resolveWeightForFont(selectedFont, state.weight);
+      sizeInput.value = String(clampSize(state.size));
+      selectedLineHeight = normalizeLineHeightClient(state.lineHeight);
+      selectedChatRtl = normalizeRtlClient(state.chatRtl);
+      selectedInputRtl = normalizeRtlClient(state.inputRtl);
     }
 
     function getWeightsForFont(font) {
@@ -1586,9 +1619,16 @@ ${guiFontFaces}
     }
 
     async function refreshStatus(notify = false) {
+      const preserveEdits = isFormDirty() ? captureFormState() : null;
       const res = await fetch('/api/status');
       const status = await res.json();
       applyLoadedData(status);
+      if (preserveEdits) {
+        restoreFormState(preserveEdits);
+        renderFontGrid(fontSearch.value);
+        renderWeightOptions();
+        updatePreview();
+      }
       if (notify) {
         showToast('✅ لیست فونت‌ها و وضعیت برنامه به‌روزرسانی شد (' + (status.fonts ? status.fonts.length : 0) + ' فونت).', 'success');
       }
@@ -1601,6 +1641,7 @@ ${guiFontFaces}
       document.getElementById('fontTab').classList.toggle('active', fonts);
       document.getElementById('regionTab').classList.toggle('active', !fonts);
       if (!fonts) refreshRegionStatus();
+      else cancelRegionConfirm();
     }
 
     function toggleRegionPathEditor() {
@@ -1643,6 +1684,7 @@ ${guiFontFaces}
     }
 
     function renderRegionStatus(status) {
+      cancelRegionConfirm();
       regionStatus = status;
       const badge = document.getElementById('regionBadge');
       const stateText = document.getElementById('regionStateText');
@@ -1698,14 +1740,37 @@ ${guiFontFaces}
       }
     }
 
-    async function confirmRegionAction(action) {
+    let pendingRegionAction = null;
+
+    function cancelRegionConfirm() {
+      pendingRegionAction = null;
+      const bar = document.getElementById('regionConfirmBar');
+      if (bar) bar.classList.remove('visible');
+    }
+
+    function confirmRegionAction(action) {
       if (!regionStatus || !regionStatus.found) { showToast('ابتدا Antigravity را پیدا کنید.', 'error'); return; }
       if (regionStatus.antigravityRunning || regionStatus.managerRunning) { showToast('ابتدا Antigravity و پروسس‌های آن را ببندید.', 'error'); return; }
-      const message = action === 'patch'
-        ? 'تغییر Region در Antigravity اعمال شود؟'
-        : 'تغییرات قبلی بازگردانی شوند؟';
-      if (!window.confirm(message)) return;
+      const bar = document.getElementById('regionConfirmBar');
+      const text = document.getElementById('regionConfirmText');
+      if (!bar || !text) {
+        executeRegionAction(action);
+        return;
+      }
+      pendingRegionAction = action;
+      text.textContent = action === 'patch'
+        ? 'تغییر Region در Antigravity اعمال شود؟ پیش از ادامه مطمئن شوید برنامه کاملاً بسته است.'
+        : 'تغییرات قبلی بازگردانی شوند؟ پیش از ادامه مطمئن شوید برنامه کاملاً بسته است.';
+      bar.classList.add('visible');
+    }
 
+    async function runRegionConfirm() {
+      const action = pendingRegionAction;
+      cancelRegionConfirm();
+      if (action) await executeRegionAction(action);
+    }
+
+    async function executeRegionAction(action) {
       const buttons = [document.getElementById('regionApplyButton'), document.getElementById('regionRestoreButton')];
       buttons.forEach(button => { button.disabled = true; });
       showToast(action === 'patch' ? 'در حال اعمال پچ…' : 'در حال بازگردانی…', 'info');
@@ -2111,6 +2176,27 @@ function isValidLocalPostRequest(req) {
   return true;
 }
 
+/**
+ * Resolve the Antigravity resources directory from a language_server.exe path.
+ * Supports <install>/resources/bin/language_server.exe, <install>/bin/language_server.exe,
+ * <install>/resources/language_server.exe, and <install>/language_server.exe layouts.
+ */
+function resolveResourcesDir(managerPath) {
+  if (!managerPath) return null;
+  const dir = path.dirname(path.resolve(managerPath));
+  const base = path.basename(dir).toLowerCase();
+  const parent = path.dirname(dir);
+  if (base === 'resources') return dir;
+  if (base === 'bin') {
+    if (path.basename(parent).toLowerCase() === 'resources') return parent;
+    const nested = path.join(parent, 'resources');
+    return fs.existsSync(path.join(nested, 'app.asar')) ? nested : parent;
+  }
+  const nested = path.join(dir, 'resources');
+  if (fs.existsSync(path.join(nested, 'app.asar'))) return nested;
+  return dir;
+}
+
 function createAppServer({ initialAsarPath = null, initialManagerPath = null, fontsDir = PROJECT_FONTS_DIR, checkUpdateFn = checkToolUpdate, installAsarFn = installAsarPackage } = {}) {
   let currentAsarPath = findAsarPath(initialAsarPath);
   let currentManagerPath = initialManagerPath
@@ -2134,7 +2220,7 @@ function createAppServer({ initialAsarPath = null, initialManagerPath = null, fo
 
   function getRegionSnapshot(precomputedStatus = null) {
     const snapshot = precomputedStatus || getRegionStatus(currentManagerPath);
-    const resourcesDir = snapshot.managerPath ? path.dirname(path.dirname(snapshot.managerPath)) : null;
+    const resourcesDir = snapshot.managerPath ? resolveResourcesDir(snapshot.managerPath) : null;
     const managerAsar = resourcesDir ? path.join(resourcesDir, 'app.asar') : null;
     const runningState = managerAsar && fs.existsSync(managerAsar)
       ? checkAntigravityRunning(managerAsar)
