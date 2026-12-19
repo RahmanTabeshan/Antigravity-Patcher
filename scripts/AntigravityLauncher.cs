@@ -9,8 +9,8 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Antigravity Patcher")]
 [assembly: AssemblyDescription("GUI Launcher for Antigravity Patcher")]
 [assembly: AssemblyProduct("Antigravity Patcher")]
-[assembly: AssemblyVersion("2.0.0.0")]
-[assembly: AssemblyFileVersion("2.0.0.0")]
+[assembly: AssemblyVersion("1.11.0.0")]
+[assembly: AssemblyFileVersion("1.11.0.0")]
 
 internal static class AntigravityLauncher
 {

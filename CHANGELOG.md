@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [2.0.0] - 2026-12-19
+## [1.11.0] - 2026-12-19
 ### Added
 - Cross-process `.agylock` locking (`acquireFileLock`) with stale/dead-PID recovery serialized through a short-lived reap guard so concurrent cleanup has a single winner.
 - Dependency-free ASAR header reading, structured PowerShell UTF-8 registry discovery (preserving non-ASCII install paths), and regression tests for all hardening fixes.

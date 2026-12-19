@@ -34,7 +34,7 @@ function readPackageVersion() {
       return pkg.version.trim();
     }
   } catch (e) {}
-  return '2.0.0';
+  return '1.11.0';
 }
 
 const APP_VERSION = readPackageVersion();

@@ -1154,7 +1154,7 @@ async function runTests() {
       const extraServer = createAppServer({
         initialAsarPath: v2Asar,
         initialManagerPath: exePath,
-        checkUpdateFn: async () => ({ status: 'up_to_date', currentVersion: '2.0.0' }),
+        checkUpdateFn: async () => ({ status: 'up_to_date', currentVersion: '1.11.0' }),
         installAsarFn: async () => ({ installed: true }),
         checkAntigravityRunningFn: () => ({ running: runningFlag, pids: runningFlag ? [999] : [] }),
         openFolderFn: async (dir) => { openedFolder = dir; },
