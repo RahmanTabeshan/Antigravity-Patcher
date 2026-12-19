@@ -597,7 +597,7 @@ async function runTests() {
       const preserveLogs = [];
       await applyPatch({ asarPath: topMainAsar, fontsDir: PROJECT_FONTS_DIR, onLog: (msg) => preserveLogs.push(msg) });
       assert.strictEqual(sha256File(topBackupPath), originalBackupHash, 'Re-applying over patched app.asar must preserve the valid unpatched backup');
-      assert(preserveLogs.some(line => line.includes('پشتیبان معتبر قبلی حفظ شد')), 'Backup preservation must be logged');
+      assert(preserveLogs.some(line => line.includes('keeping existing valid backup')), 'Backup preservation must be logged');
       assert.strictEqual(fs.existsSync(topMainAsar + '.agylock'), false, 'applyPatch lock must be released');
 
       // Active lock blocks font patch before modifying files

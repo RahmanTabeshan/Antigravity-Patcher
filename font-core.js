@@ -1832,9 +1832,9 @@ async function applyPatch({ asarPath, config, fontsDir = PROJECT_FONTS_DIR, stdi
       if (shouldRefreshBackup) {
         if (currentIsPatched) {
           if (backupIsUsable) {
-            onLog('ℹ️ نسخهٔ فعلی app.asar از قبل پچ شده است؛ پشتیبان معتبر قبلی حفظ شد.');
+            onLog('ℹ️ Current app.asar is already patched; keeping existing valid backup.');
           } else {
-            onLog('⚠️ نسخهٔ فعلی app.asar از قبل پچ شده است؛ برای جلوگیری از ذخیرهٔ نسخهٔ پچ‌شده به‌جای پشتیبان، پشتیبان جدید ساخته نشد.');
+            onLog('⚠️ Current app.asar is already patched; skipped creating a new backup to avoid saving a patched archive.');
           }
         } else {
           if (backupExists) {
@@ -1859,7 +1859,7 @@ async function applyPatch({ asarPath, config, fontsDir = PROJECT_FONTS_DIR, stdi
 
       stagedFontsDir = `${paths.targetFontsDir}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
       const copiedCount = syncFontsToResources(stagedFontsDir, fontsDir);
-      onLog(`📁 Synced ${copiedCount} font files to Antigravity resources.`);
+      onLog(`📁 Staged ${copiedCount} font files for Antigravity resources.`);
 
       replaceFileSafely(paths.tempAsarPath, paths.asarPath);
       asarReplaced = true;
@@ -1876,13 +1876,16 @@ async function applyPatch({ asarPath, config, fontsDir = PROJECT_FONTS_DIR, stdi
             if (fs.existsSync(prevFontsDir) && !fs.existsSync(paths.targetFontsDir)) {
               fs.renameSync(prevFontsDir, paths.targetFontsDir);
             }
-          } catch (rbErr) {}
+          } catch (rbErr) {
+            onLog(`⚠️ Could not restore previous fonts directory; preserved at: ${prevFontsDir}`);
+          }
           throw swapErr;
         }
       } else {
         fs.renameSync(stagedFontsDir, paths.targetFontsDir);
         stagedFontsDir = null;
       }
+      onLog(`📁 Synced ${copiedCount} font files to Antigravity resources.`);
 
       writeFileAtomically(paths.configPath, JSON.stringify(normalizedConfig, null, 2), 'utf8');
 
