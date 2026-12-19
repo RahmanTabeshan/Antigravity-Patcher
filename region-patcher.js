@@ -6,6 +6,9 @@ const os = require('os');
 const path = require('path');
 
 const BACKUP_SUFFIX = '.agybak';
+const LOCK_SUFFIX = '.agylock';
+const LOCK_STALE_MS = 30 * 60 * 1000;
+const LOCK_GUARD_STALE_MS = 10 * 1000;
 const VERSION_CACHE = new Map();
 
 const X64_ORIGINAL = Buffer.from([0x80, 0x78, 0x08, 0x00, 0x74, 0x00, 0x48, 0x8b, 0x00, 0x24, 0x00, 0x48, 0x89, 0x00, 0x60]);
@@ -16,14 +19,208 @@ const X64_FIX = Buffer.from([0xc6, 0x40, 0x08, 0x01, 0x90, 0x90]);
 const PE_MACHINE_AMD64 = 0x8664;
 
 /**
+ * Check whether a PID is still alive (EPERM means it exists but belongs to another user).
+ */
+function isProcessAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return Boolean(error && error.code === 'EPERM');
+  }
+}
+
+function isStaleLockRecord(raw, mtimeMs, staleMs = LOCK_STALE_MS) {
+  let info = null;
+  try { info = JSON.parse(raw); } catch (_) {}
+  if (info && typeof info === 'object' && Number.isInteger(Number(info.pid))) {
+    const createdAt = Date.parse(info.createdAt);
+    const age = Number.isFinite(createdAt) ? (Date.now() - createdAt) : staleMs + 1;
+    return !isProcessAlive(Number(info.pid)) || age > staleMs;
+  }
+  return Date.now() - mtimeMs > Math.min(5000, staleMs);
+}
+
+function lockBusyError() {
+  return new Error('عملیات پچ یا بازگردانی دیگری هم‌اکنون در حال اجراست؛ لطفاً صبر کنید و دوباره تلاش کنید.');
+}
+
+/**
+ * Serialize stale-lock cleanup between processes. The guard is held only for the
+ * few milliseconds needed to verify and remove a stale lock, so it never blocks
+ * normal operations that hold a live lock.
+ */
+function acquireReapGuard(guardPath) {
+  const token = `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    let fd = null;
+    try {
+      fd = fs.openSync(guardPath, 'wx');
+      fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, createdAt: new Date().toISOString(), token }), 'utf8');
+      try { fs.closeSync(fd); } catch (_) {}
+      let released = false;
+      return function releaseGuard() {
+        if (released) return;
+        released = true;
+        try {
+          const raw = fs.readFileSync(guardPath, 'utf8');
+          const info = JSON.parse(raw);
+          if (info && info.token === token) fs.rmSync(guardPath, { force: true });
+        } catch (_) {
+          // Never delete a guard that cannot be proven to be ours.
+        }
+      };
+    } catch (error) {
+      if (fd !== null) {
+        try { fs.closeSync(fd); } catch (_) {}
+        try { fs.rmSync(guardPath, { force: true }); } catch (_) {}
+      }
+      if (!error || error.code !== 'EEXIST') throw error;
+    }
+
+    let raw;
+    let stat;
+    try {
+      stat = fs.statSync(guardPath);
+      raw = fs.readFileSync(guardPath, 'utf8');
+    } catch (readError) {
+      if (readError && readError.code === 'ENOENT') continue;
+      return null;
+    }
+    if (!isStaleLockRecord(raw, stat.mtimeMs, LOCK_GUARD_STALE_MS)) return null;
+
+    // Move the stale guard aside atomically so at most one process can reclaim it.
+    const quarantine = `${guardPath}.stale-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    try {
+      fs.renameSync(guardPath, quarantine);
+    } catch (renameError) {
+      if (renameError && renameError.code === 'ENOENT') continue;
+      return null;
+    }
+    let movedRaw = null;
+    try { movedRaw = fs.readFileSync(quarantine, 'utf8'); } catch (_) {}
+    if (movedRaw !== raw) {
+      // A fresh guard replaced the stale one right before the rename; restore it without clobbering.
+      try {
+        if (!fs.existsSync(guardPath)) fs.copyFileSync(quarantine, guardPath, fs.constants.COPYFILE_EXCL);
+      } catch (_) {}
+      try { fs.rmSync(quarantine, { force: true }); } catch (_) {}
+      return null;
+    }
+    try { fs.rmSync(quarantine, { force: true }); } catch (_) {}
+  }
+  return null;
+}
+
+/**
+ * Create an exclusive cross-process lock file and return its release function.
+ * Locks left behind by dead processes (or older than 30 minutes) are cleaned up automatically.
+ */
+function acquireFileLock(lockPath) {
+  if (!lockPath) throw new Error('مسیر قفل عملیات مشخص نیست.');
+  fs.mkdirSync(path.dirname(lockPath), { recursive: true });
+  const guardPath = `${lockPath}.reap`;
+
+  let fd = null;
+  for (let attempt = 0; attempt < 4 && fd === null; attempt += 1) {
+    try {
+      fd = fs.openSync(lockPath, 'wx');
+      break;
+    } catch (error) {
+      if (!error || error.code !== 'EEXIST') throw error;
+    }
+
+    let stat;
+    let raw;
+    try {
+      stat = fs.statSync(lockPath);
+      raw = fs.readFileSync(lockPath, 'utf8');
+    } catch (readError) {
+      // Only retry when the lock vanished; transient sharing/permission errors must not delete a live lock.
+      if (readError && readError.code === 'ENOENT') continue;
+      throw lockBusyError();
+    }
+    if (!isStaleLockRecord(raw, stat.mtimeMs)) {
+      throw lockBusyError();
+    }
+
+    const releaseGuard = acquireReapGuard(guardPath);
+    if (!releaseGuard) {
+      // Another process is reclaiming the stale lock right now; do not race its cleanup.
+      throw lockBusyError();
+    }
+    try {
+      let latestRaw = null;
+      try {
+        latestRaw = fs.readFileSync(lockPath, 'utf8');
+      } catch (recheckError) {
+        // Lock vanished or became unreadable; retry without deleting anything under the guard.
+        continue;
+      }
+      if (latestRaw !== raw) {
+        // A fresh lock replaced the stale one while we waited for the guard; re-inspect it next round.
+        continue;
+      }
+      try { fs.rmSync(lockPath, { force: true }); } catch (_) {}
+    } finally {
+      releaseGuard();
+    }
+  }
+
+  if (fd === null) {
+    throw lockBusyError();
+  }
+
+  try {
+    fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, createdAt: new Date().toISOString() }), 'utf8');
+  } catch (writeError) {
+    try { fs.closeSync(fd); } catch (_) {}
+    fd = null;
+    try { fs.rmSync(lockPath, { force: true }); } catch (_) {}
+    throw writeError;
+  } finally {
+    if (fd !== null) {
+      try { fs.closeSync(fd); } catch (_) {}
+    }
+  }
+
+  let released = false;
+  return function releaseLock() {
+    if (released) return;
+    released = true;
+    try {
+      const raw = fs.readFileSync(lockPath, 'utf8');
+      const info = JSON.parse(raw);
+      if (info && Number(info.pid) === process.pid) {
+        fs.rmSync(lockPath, { force: true });
+      }
+    } catch (_) {
+      // Never force-delete a lock we cannot prove is ours (it may have been reclaimed by another process).
+    }
+  };
+}
+
+function normalizeWindowsPath(value) {
+  return path.resolve(String(value || '')).replace(/\//g, '\\').toLowerCase();
+}
+
+/**
  * Resolve a directory or executable path to Antigravity's language_server.exe.
  */
 function resolveManagerPath(input) {
   if (!input || !String(input).trim()) return null;
   const rawPath = String(input)
     .trim()
-    .replace(/^"|"$/g, '')
-    .replace(/%([^%]+)%/g, (match, name) => process.env[name] || match);
+    .replace(/^"(.*)"$/s, '$1')
+    .trim()
+    .replace(/%([^%]+)%/g, (match, name) => {
+      if (Object.prototype.hasOwnProperty.call(process.env, name)) return process.env[name];
+      const lower = String(name).toLowerCase();
+      const key = Object.keys(process.env).find(entry => entry.toLowerCase() === lower);
+      return key !== undefined ? process.env[key] : match;
+    });
+  if (!rawPath || /%[^%]+%/.test(rawPath)) return null;
   const resolved = path.resolve(rawPath);
 
   try {
@@ -33,8 +230,12 @@ function resolveManagerPath(input) {
       const base = path.basename(resolved).toLowerCase();
       if (base === 'language_server.exe') return resolved;
       if (base === 'app.asar') {
-        const candidate = path.join(path.dirname(resolved), 'bin', 'language_server.exe');
-        return fs.existsSync(candidate) && fs.statSync(candidate).isFile() ? candidate : null;
+        const dir = path.dirname(resolved);
+        const candidates = [
+          path.join(dir, 'bin', 'language_server.exe'),
+          path.join(dir, 'language_server.exe'),
+        ];
+        return candidates.find(p => fs.existsSync(p) && fs.statSync(p).isFile()) || null;
       }
       return null;
     }
@@ -42,6 +243,7 @@ function resolveManagerPath(input) {
     if (stat.isDirectory()) {
       const candidates = [
         path.join(resolved, 'resources', 'bin', 'language_server.exe'),
+        path.join(resolved, 'resources', 'language_server.exe'),
         path.join(resolved, 'bin', 'language_server.exe'),
         path.join(resolved, 'language_server.exe'),
       ];
@@ -53,26 +255,62 @@ function resolveManagerPath(input) {
   }
 }
 
+function parseVersionParts(version) {
+  if (typeof version !== 'string') return null;
+  const match = version.trim().replace(/^[vV]/, '').match(/^(\d+(?:\.\d+)*)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/);
+  if (!match) return null;
+  return {
+    core: match[1].split('.').map(Number),
+    prerelease: match[2] ? match[2].split('.') : [],
+  };
+}
+
 function compareVersionStrings(a, b) {
-  const parse = value => String(value || '')
-    .replace(/^[vV]/, '')
-    .split(/[+-]/, 1)[0]
-    .split('.')
-    .map(part => /^\d+$/.test(part) ? Number(part) : 0);
-  const left = parse(a);
-  const right = parse(b);
-  for (let i = 0; i < Math.max(left.length, right.length); i += 1) {
-    const difference = (left[i] || 0) - (right[i] || 0);
+  const pa = parseVersionParts(a);
+  const pb = parseVersionParts(b);
+  if (!pa || !pb) {
+    const fallbackParse = value => String(value || '')
+      .replace(/^[vV]/, '')
+      .split(/[+-]/, 1)[0]
+      .split('.')
+      .map(part => (/^\d+$/.test(part) ? Number(part) : 0));
+    const left = fallbackParse(a);
+    const right = fallbackParse(b);
+    for (let i = 0; i < Math.max(left.length, right.length); i += 1) {
+      const difference = (left[i] || 0) - (right[i] || 0);
+      if (difference) return difference;
+    }
+    return 0;
+  }
+
+  for (let i = 0; i < Math.max(pa.core.length, pb.core.length); i += 1) {
+    const difference = (pa.core[i] || 0) - (pb.core[i] || 0);
     if (difference) return difference;
+  }
+  if (pa.prerelease.length === 0 && pb.prerelease.length > 0) return 1;
+  if (pa.prerelease.length > 0 && pb.prerelease.length === 0) return -1;
+  const len = Math.max(pa.prerelease.length, pb.prerelease.length);
+  for (let i = 0; i < len; i += 1) {
+    const segA = pa.prerelease[i];
+    const segB = pb.prerelease[i];
+    if (segA === undefined) return -1;
+    if (segB === undefined) return 1;
+    if (segA !== segB) {
+      const numA = /^\d+$/.test(segA);
+      const numB = /^\d+$/.test(segB);
+      if (numA && numB) return Number(segA) - Number(segB);
+      if (numA !== numB) return numA ? -1 : 1;
+      return segA > segB ? 1 : -1;
+    }
   }
   return 0;
 }
 
 /**
- * Read a single file entry from an Electron ASAR archive without external dependencies.
- * Returns a Buffer, or null when the entry is missing, unpacked, or the archive is invalid.
+ * Read and validate the JSON header of an ASAR archive.
+ * Returns { header, headerSize } or null when the archive is missing/corrupt.
  */
-function readAsarEntry(asarPath, entryPath) {
+function readAsarHeaderInfo(asarPath) {
   let fd = null;
   try {
     fd = fs.openSync(asarPath, 'r');
@@ -93,6 +331,33 @@ function readAsarEntry(asarPath, entryPath) {
     const stringSize = headerBuf.readUInt32LE(4);
     if (stringSize <= 0 || 8 + stringSize > headerSize) return null;
     const header = JSON.parse(headerBuf.toString('utf8', 8, 8 + stringSize));
+    if (!header || typeof header !== 'object' || !header.files || typeof header.files !== 'object') return null;
+    return { header, headerSize };
+  } catch (_) {
+    return null;
+  } finally {
+    if (fd !== null) {
+      try { fs.closeSync(fd); } catch (_) {}
+    }
+  }
+}
+
+function readAsarHeader(asarPath) {
+  const info = readAsarHeaderInfo(asarPath);
+  return info ? info.header : null;
+}
+
+/**
+ * Read a single file entry from an Electron ASAR archive without external dependencies.
+ * Returns a Buffer, or null when the entry is missing, unpacked, or the archive is invalid.
+ */
+function readAsarEntry(asarPath, entryPath) {
+  const info = readAsarHeaderInfo(asarPath);
+  if (!info) return null;
+  const { header, headerSize } = info;
+  let fd = null;
+  try {
+    fd = fs.openSync(asarPath, 'r');
 
     const parts = String(entryPath || '').split('/').filter(Boolean);
     if (parts.length === 0) return null;
@@ -103,8 +368,13 @@ function readAsarEntry(asarPath, entryPath) {
     }
     if (!node || node.unpacked || node.link || typeof node.offset !== 'string' || typeof node.size !== 'number') return null;
 
-    const dataOffset = 8 + headerSize + Number(node.offset);
-    if (!Number.isFinite(dataOffset) || dataOffset < 0 || node.size < 0) return null;
+    const fileSize = fs.fstatSync(fd).size;
+    const entryOffset = Number(node.offset);
+    if (!Number.isSafeInteger(entryOffset) || entryOffset < 0 || !Number.isSafeInteger(node.size) || node.size < 0) {
+      return null;
+    }
+    const dataOffset = 8 + headerSize + entryOffset;
+    if (!Number.isSafeInteger(dataOffset) || dataOffset < 0 || dataOffset + node.size > fileSize) return null;
     const data = Buffer.alloc(node.size);
     let dataRead = 0;
     while (dataRead < node.size) {
@@ -123,18 +393,65 @@ function readAsarEntry(asarPath, entryPath) {
 }
 
 /**
+ * Return candidate resources directories for all supported language_server.exe layouts.
+ */
+function getCandidateResourcesDirs(managerPath) {
+  if (!managerPath) return [];
+  const exeDir = path.dirname(path.resolve(managerPath));
+  const base = path.basename(exeDir).toLowerCase();
+  const dirs = [];
+  const add = dir => {
+    const resolved = path.resolve(dir);
+    if (!dirs.some(existing => existing.toLowerCase() === resolved.toLowerCase())) dirs.push(resolved);
+  };
+
+  if (base === 'resources') {
+    add(exeDir);
+  } else if (base === 'bin') {
+    const parent = path.dirname(exeDir);
+    add(path.join(parent, 'resources'));
+    add(parent);
+  } else {
+    add(path.join(exeDir, 'resources'));
+    add(exeDir);
+  }
+  return dirs;
+}
+
+/**
+ * Resolve the Antigravity resources directory from a language_server.exe path.
+ * Supports <install>/resources/bin/language_server.exe, <install>/bin/language_server.exe,
+ * <install>/resources/language_server.exe, and <install>/language_server.exe layouts.
+ */
+function resolveResourcesDir(managerPath) {
+  if (!managerPath) return null;
+  const exeDir = path.dirname(path.resolve(managerPath));
+  const candidates = getCandidateResourcesDirs(managerPath);
+  const withAsar = candidates.find(dir => {
+    try { return fs.existsSync(path.join(dir, 'app.asar')); } catch (_) { return false; }
+  });
+  if (withAsar) return withAsar;
+  const base = path.basename(exeDir).toLowerCase();
+  if (base === 'resources') return exeDir;
+  if (base === 'bin') return path.dirname(exeDir);
+  return exeDir;
+}
+
+/**
  * Read Antigravity's version from its own app package, rather than guessing it
  * from the language server's PE version fields (which are often empty).
  */
 function readAntigravityVersion(managerPath) {
   if (!managerPath) return null;
-  const installOrResourcesDir = path.resolve(path.dirname(managerPath), '..');
-  const resourcesDirs = [installOrResourcesDir];
-  if (path.basename(installOrResourcesDir).toLowerCase() !== 'resources') {
-    resourcesDirs.push(path.join(installOrResourcesDir, 'resources'));
-  }
+  const resourcesDirs = getCandidateResourcesDirs(managerPath);
   const asarPaths = resourcesDirs.map(dir => path.join(dir, 'app.asar'));
-  const packagePaths = resourcesDirs.map(dir => path.join(dir, 'app', 'package.json'));
+  const packagePaths = [];
+  for (const dir of resourcesDirs) {
+    const appPkg = path.join(dir, 'app', 'package.json');
+    const directPkg = path.join(dir, 'package.json');
+    if (!packagePaths.includes(appPkg)) packagePaths.push(appPkg);
+    if (!packagePaths.includes(directPkg)) packagePaths.push(directPkg);
+  }
   const cacheKey = path.resolve(managerPath).toLowerCase();
   const stamps = [];
 
@@ -193,40 +510,33 @@ function findRegistryInstallRoots(options = {}) {
   const platform = options.platform || process.platform;
   if (platform !== 'win32') return [];
   const execFn = options.execFileSync || execFileSync;
+  const env = options.env || process.env;
 
-  const uninstallKeys = [
-    'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall',
-    'HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall',
-    'HKLM\\Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall',
-  ];
   const roots = new Set();
-  const expandEnv = value => String(value || '').replace(/%([^%]+)%/g, (match, name) => process.env[name] || match);
+  const expandEnv = value => String(value || '').replace(/%([^%]+)%/g, (match, name) => {
+    if (Object.prototype.hasOwnProperty.call(env, name)) return env[name];
+    const lower = String(name).toLowerCase();
+    const key = Object.keys(env).find(entry => entry.toLowerCase() === lower);
+    return key !== undefined ? env[key] : match;
+  });
   const addEntry = entry => {
-    if (!entry || !/antigravity/i.test(entry.displayname || '')) return;
-    const installLocation = expandEnv(entry.installlocation).trim().replace(/^"|"$/g, '');
+    if (!entry || typeof entry !== 'object') return;
+    const displayName = entry.displayname !== undefined ? entry.displayname : (entry.DisplayName !== undefined ? entry.DisplayName : '');
+    if (!/antigravity/i.test(String(displayName || ''))) return;
+    const rawLocation = entry.installlocation !== undefined ? entry.installlocation : entry.InstallLocation;
+    const installLocation = expandEnv(rawLocation).trim().replace(/^"|"$/g, '');
     if (installLocation && !/%[^%]+%/.test(installLocation)) roots.add(installLocation);
 
-    const iconValue = expandEnv(entry.displayicon).trim();
-    const iconMatch = iconValue.match(/^"([^\"]+\.exe)"/i) || iconValue.match(/^(.+?\.exe)(?:,\s*-?\d+)?$/i);
+    const rawIcon = entry.displayicon !== undefined ? entry.displayicon : entry.DisplayIcon;
+    const iconValue = expandEnv(rawIcon).trim();
+    const iconMatch = iconValue.match(/^"([^"]+\.exe)"/i) || iconValue.match(/^(.+?\.exe)(?:,\s*-?\d+)?$/i);
     if (iconMatch) roots.add(path.dirname(iconMatch[1]));
   };
 
-  for (const key of uninstallKeys) {
-    let output = '';
-    try {
-      output = execFn('reg.exe', ['query', key, '/s'], {
-        encoding: 'utf8',
-        windowsHide: true,
-        timeout: 4000,
-        maxBuffer: 8 * 1024 * 1024,
-      });
-    } catch (error) {
-      output = error && error.stdout ? String(error.stdout) : '';
-    }
-
+  const parseLegacyOutput = output => {
     let entry = null;
     const flush = () => addEntry(entry);
-    for (const line of String(output).split(/\r?\n/)) {
+    for (const line of String(output || '').split(/\r?\n/)) {
       const trimmed = line.trim();
       if (/^HKEY_[^\r\n]+$/i.test(trimmed)) {
         flush();
@@ -238,6 +548,71 @@ function findRegistryInstallRoots(options = {}) {
       if (value) entry[value[1].toLowerCase()] = value[2].trim();
     }
     flush();
+  };
+
+  const parseStructuredOutput = output => {
+    const trimmed = String(output || '').trim();
+    if (!trimmed || (trimmed[0] !== '[' && trimmed[0] !== '{')) return { parsed: false, entries: [] };
+    try {
+      const parsed = JSON.parse(trimmed);
+      return { parsed: true, entries: Array.isArray(parsed) ? parsed : [parsed] };
+    } catch (_) {
+      return { parsed: false, entries: [] };
+    }
+  };
+
+  // PowerShell writes UTF-8 when [Console]::OutputEncoding is set, so non-ASCII
+  // installation paths (for example Persian usernames) survive registry discovery.
+  const psScript = [
+    "$ErrorActionPreference = 'SilentlyContinue'",
+    '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
+    '$OutputEncoding = [System.Text.Encoding]::UTF8',
+    "$paths = @('HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall','HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall','HKLM:\\Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall')",
+    '$items = foreach ($p in $paths) { if (Test-Path -LiteralPath $p) { Get-ChildItem -LiteralPath $p | ForEach-Object { $v = Get-ItemProperty -LiteralPath $_.PSPath; if ($v.DisplayName -or $v.InstallLocation -or $v.DisplayIcon) { [pscustomobject]@{ DisplayName = [string]$v.DisplayName; InstallLocation = [string]$v.InstallLocation; DisplayIcon = [string]$v.DisplayIcon } } } } }',
+    'ConvertTo-Json -InputObject @($items) -Compress',
+  ].join('; ');
+
+  let psOutput = '';
+  try {
+    psOutput = execFn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', psScript], {
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: 8000,
+      maxBuffer: 8 * 1024 * 1024,
+    });
+  } catch (error) {
+    psOutput = error && error.stdout ? String(error.stdout) : '';
+  }
+
+  const structured = parseStructuredOutput(psOutput);
+  if (structured.parsed) {
+    structured.entries.forEach(addEntry);
+    return Array.from(roots);
+  }
+  if (String(psOutput || '').trim() && /^HKEY_/im.test(String(psOutput))) {
+    parseLegacyOutput(psOutput);
+    return Array.from(roots);
+  }
+
+  // Fallback for systems where Windows PowerShell is unavailable.
+  const rootKeys = [
+    'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall',
+    'HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall',
+    'HKLM\\Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall',
+  ];
+  const comspec = env.ComSpec || env.COMSPEC || process.env.ComSpec || 'cmd.exe';
+  for (const key of rootKeys) {
+    try {
+      const output = execFn(comspec, ['/d', '/s', '/c', `chcp 65001>nul & reg.exe query "${key}" /s`], {
+        encoding: 'utf8',
+        windowsHide: true,
+        timeout: 4000,
+        maxBuffer: 8 * 1024 * 1024,
+      });
+      parseLegacyOutput(output);
+    } catch (error) {
+      if (error && error.stdout) parseLegacyOutput(String(error.stdout));
+    }
   }
 
   return Array.from(roots);
@@ -677,9 +1052,10 @@ function checkManagerRunning(managerPath, options = {}) {
           '-ExecutionPolicy',
           'Bypass',
           '-Command',
+          '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8; ' +
           `@(Get-CimInstance Win32_Process -Filter "Name='${safeName}'" -ErrorAction SilentlyContinue | Select-Object ProcessId,ExecutablePath) | ConvertTo-Json -Compress`,
         ],
-        { encoding: 'utf8', timeout: 4000, windowsHide: true }
+        { encoding: 'utf8', timeout: 10000, windowsHide: true }
       );
       const parsed = JSON.parse(String(psOut || '').trim() || '[]');
       const rows = Array.isArray(parsed) ? parsed : [parsed];
@@ -699,7 +1075,19 @@ function checkManagerRunning(managerPath, options = {}) {
       }
     } catch (_) {}
 
-    return { running: pids.length > 0, pids };
+    // If process-path inspection failed, probe write access: a running executable is locked by Windows.
+    try {
+      const probeFd = fs.openSync(managerPath, 'r+');
+      try { fs.closeSync(probeFd); } catch (_) {}
+      return { running: false, pids: [] };
+    } catch (probeError) {
+      const code = probeError && probeError.code;
+      if (code === 'EBUSY' || code === 'ETXTBSY') {
+        return { running: true, pids };
+      }
+      // EPERM/EACCES can simply mean a read-only or non-writable file, not a running process.
+      return { running: false, pids: [] };
+    }
   } catch (_) {
     return { running: false, pids: [] };
   }
@@ -753,124 +1141,137 @@ function applyRegionPatch(inputPath) {
   const managerPath = resolveManagerPath(inputPath);
   if (!managerPath) throw new Error('فایل language_server.exe آنتی‌گراویتی پیدا نشد.');
 
-  if (checkManagerRunning(managerPath).running) {
-    throw new Error('پروسس language_server.exe هنوز در حال اجراست؛ ابتدا Antigravity را کاملاً ببندید.');
-  }
-
-  const scan = inspectBinaryFile(managerPath);
-  if (scan.state === 'patched') {
-    return { success: true, alreadyPatched: true, status: buildStatusRecord(managerPath, scan) };
-  }
-  if (scan.state !== 'unpatched') {
-    throw new Error('این نسخه از Antigravity پشتیبانی نمی‌شود.');
-  }
-  if (!Buffer.isBuffer(scan.patchBytes) || scan.patchBytes.length !== scan.patchLength) {
-    throw new Error('الگوی پچ معتبر نیست؛ برای جلوگیری از تغییر فایل، عملیات متوقف شد.');
-  }
-
-  const backupPath = managerPath + BACKUP_SUFFIX;
-  let createdBackup = false;
-
-  if (fs.existsSync(backupPath)) {
-    const backupScan = inspectBinaryFile(backupPath);
-    if (backupScan.state !== 'unpatched') {
-      throw new Error('فایل پشتیبان موجود معتبر نیست؛ برای جلوگیری از تخریب فایل، عملیات متوقف شد.');
-    }
-    // Always synchronize backup with the current unpatched binary so stale backups from updates never block restore
-    const tmpBak = backupPath + '.agytmp';
-    try {
-      fs.copyFileSync(managerPath, tmpBak);
-      fs.renameSync(tmpBak, backupPath);
-    } catch (err) {
-      try { if (fs.existsSync(tmpBak)) fs.unlinkSync(tmpBak); } catch (_) {}
-      throw err;
-    }
-  } else {
-    fs.copyFileSync(managerPath, backupPath, fs.constants.COPYFILE_EXCL);
-    createdBackup = true;
-  }
-
-  let fd = null;
+  const releaseLock = acquireFileLock(managerPath + LOCK_SUFFIX);
   try {
-    fd = fs.openSync(managerPath, 'r+');
-    fs.writeSync(fd, scan.patchBytes, 0, scan.patchBytes.length, scan.offset);
-    fs.fsyncSync(fd);
-  } catch (error) {
-    // Clean up newly created backup if opening/writing the target binary failed (e.g. EBUSY/EPERM)
-    if (createdBackup) {
-      try { if (fs.existsSync(backupPath)) fs.unlinkSync(backupPath); } catch (_) {}
+    if (checkManagerRunning(managerPath).running) {
+      throw new Error('پروسس language_server.exe هنوز در حال اجراست؛ ابتدا Antigravity را کاملاً ببندید.');
     }
-    throw error;
-  } finally {
-    if (fd !== null) {
-      try { fs.closeSync(fd); } catch (_) {}
-    }
-  }
 
-  const nextScan = { ...scan, state: 'patched' };
-  return { success: true, alreadyPatched: false, status: buildStatusRecord(managerPath, nextScan) };
+    const scan = inspectBinaryFile(managerPath);
+    if (scan.state === 'patched') {
+      return { success: true, alreadyPatched: true, status: buildStatusRecord(managerPath, scan) };
+    }
+    if (scan.state !== 'unpatched') {
+      throw new Error('این نسخه از Antigravity پشتیبانی نمی‌شود.');
+    }
+    if (!Buffer.isBuffer(scan.patchBytes) || scan.patchBytes.length !== scan.patchLength) {
+      throw new Error('الگوی پچ معتبر نیست؛ برای جلوگیری از تغییر فایل، عملیات متوقف شد.');
+    }
+
+    const backupPath = managerPath + BACKUP_SUFFIX;
+    let createdBackup = false;
+
+    if (fs.existsSync(backupPath)) {
+      const backupScan = inspectBinaryFile(backupPath);
+      if (backupScan.state !== 'unpatched') {
+        throw new Error('فایل پشتیبان موجود معتبر نیست؛ برای جلوگیری از تخریب فایل، عملیات متوقف شد.');
+      }
+      // Always synchronize backup with the current unpatched binary so stale backups from updates never block restore
+      const tmpBak = backupPath + '.agytmp';
+      try {
+        fs.copyFileSync(managerPath, tmpBak);
+        fs.renameSync(tmpBak, backupPath);
+      } catch (err) {
+        try { if (fs.existsSync(tmpBak)) fs.unlinkSync(tmpBak); } catch (_) {}
+        throw err;
+      }
+    } else {
+      fs.copyFileSync(managerPath, backupPath, fs.constants.COPYFILE_EXCL);
+      createdBackup = true;
+    }
+
+    let fd = null;
+    try {
+      fd = fs.openSync(managerPath, 'r+');
+      fs.writeSync(fd, scan.patchBytes, 0, scan.patchBytes.length, scan.offset);
+      fs.fsyncSync(fd);
+    } catch (error) {
+      // Clean up newly created backup if opening/writing the target binary failed (e.g. EBUSY/EPERM)
+      if (createdBackup) {
+        try { if (fs.existsSync(backupPath)) fs.unlinkSync(backupPath); } catch (_) {}
+      }
+      throw error;
+    } finally {
+      if (fd !== null) {
+        try { fs.closeSync(fd); } catch (_) {}
+      }
+    }
+
+    const nextScan = { ...scan, state: 'patched' };
+    return { success: true, alreadyPatched: false, status: buildStatusRecord(managerPath, nextScan) };
+  } finally {
+    releaseLock();
+  }
 }
 
 function restoreRegionPatch(inputPath) {
   const managerPath = resolveManagerPath(inputPath);
   if (!managerPath) throw new Error('فایل language_server.exe آنتی‌گراویتی پیدا نشد.');
 
-  if (checkManagerRunning(managerPath).running) {
-    throw new Error('پروسس language_server.exe هنوز در حال اجراست؛ ابتدا Antigravity را کاملاً ببندید.');
-  }
-
-  const backupPath = managerPath + BACKUP_SUFFIX;
-  if (!fs.existsSync(backupPath)) throw new Error('نسخهٔ پشتیبان برای این فایل پیدا نشد.');
-
-  const currentScan = inspectBinaryFile(managerPath);
-  if (currentScan.state !== 'patched') {
-    throw new Error('فایل فعلی امضای پچ‌شدهٔ شناخته‌شده ندارد؛ برای جلوگیری از بازگردانی نسخهٔ نامرتبط، عملیات متوقف شد.');
-  }
-
-  const backupScan = inspectBinaryFile(backupPath);
-  if (
-    backupScan.size !== currentScan.size ||
-    backupScan.state !== 'unpatched' ||
-    backupScan.offset !== currentScan.offset ||
-    backupScan.patchLength !== currentScan.patchLength
-  ) {
-    throw new Error('نسخهٔ پشتیبان با فایل فعلی تطبیق ندارد؛ بازگردانی خودکار انجام نشد.');
-  }
-
-  const current = fs.readFileSync(managerPath);
-  const data = fs.readFileSync(backupPath);
-  if (!filesEqualExceptPatch(current, data, currentScan.offset, currentScan.patchLength)) {
-    throw new Error('نسخهٔ پشتیبان متعلق به همین نسخهٔ فایل نیست؛ بازگردانی متوقف شد.');
-  }
-
-  const tempPath = managerPath + '.agytmp';
+  const releaseLock = acquireFileLock(managerPath + LOCK_SUFFIX);
   try {
-    fs.writeFileSync(tempPath, data);
-    fs.renameSync(tempPath, managerPath);
-  } catch (error) {
-    try { if (fs.existsSync(tempPath)) fs.unlinkSync(tempPath); } catch (_) {}
-    throw error;
+    if (checkManagerRunning(managerPath).running) {
+      throw new Error('پروسس language_server.exe هنوز در حال اجراست؛ ابتدا Antigravity را کاملاً ببندید.');
+    }
+
+    const backupPath = managerPath + BACKUP_SUFFIX;
+    if (!fs.existsSync(backupPath)) throw new Error('نسخهٔ پشتیبان برای این فایل پیدا نشد.');
+
+    const currentScan = inspectBinaryFile(managerPath);
+    if (currentScan.state !== 'patched') {
+      throw new Error('فایل فعلی امضای پچ‌شدهٔ شناخته‌شده ندارد؛ برای جلوگیری از بازگردانی نسخهٔ نامرتبط، عملیات متوقف شد.');
+    }
+
+    const backupScan = inspectBinaryFile(backupPath);
+    if (
+      backupScan.size !== currentScan.size ||
+      backupScan.state !== 'unpatched' ||
+      backupScan.offset !== currentScan.offset ||
+      backupScan.patchLength !== currentScan.patchLength
+    ) {
+      throw new Error('نسخهٔ پشتیبان با فایل فعلی تطبیق ندارد؛ بازگردانی خودکار انجام نشد.');
+    }
+
+    const current = fs.readFileSync(managerPath);
+    const data = fs.readFileSync(backupPath);
+    if (!filesEqualExceptPatch(current, data, currentScan.offset, currentScan.patchLength)) {
+      throw new Error('نسخهٔ پشتیبان متعلق به همین نسخهٔ فایل نیست؛ بازگردانی متوقف شد.');
+    }
+
+    const tempPath = managerPath + '.agytmp';
+    try {
+      fs.writeFileSync(tempPath, data);
+      fs.renameSync(tempPath, managerPath);
+    } catch (error) {
+      try { if (fs.existsSync(tempPath)) fs.unlinkSync(tempPath); } catch (_) {}
+      throw error;
+    }
+
+    // Remove backup after successful restore so the user can re-patch cleanly without deadlock
+    try {
+      if (fs.existsSync(backupPath)) fs.unlinkSync(backupPath);
+    } catch (_) {}
+
+    const nextScan = { ...backupScan, state: 'unpatched' };
+    return { success: true, status: buildStatusRecord(managerPath, nextScan) };
+  } finally {
+    releaseLock();
   }
-
-  // Remove backup after successful restore so the user can re-patch cleanly without deadlock
-  try {
-    if (fs.existsSync(backupPath)) fs.unlinkSync(backupPath);
-  } catch (_) {}
-
-  const nextScan = { ...backupScan, state: 'unpatched' };
-  return { success: true, status: buildStatusRecord(managerPath, nextScan) };
 }
 
 module.exports = {
   findManagerBinary,
   resolveManagerPath,
   findRegistryInstallRoots,
+  readAsarHeader,
   readAsarEntry,
   readAntigravityVersion,
+  compareVersionStrings,
   parsePeInfo,
   inspectBuffer,
   checkManagerRunning,
   getRegionStatus,
   applyRegionPatch,
   restoreRegionPatch,
+  acquireFileLock,
 };

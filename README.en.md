@@ -13,8 +13,8 @@
 </p>
 
 <p>
-  <img src="https://img.shields.io/badge/Version-v1.10.3-38bdf8?style=flat-square" alt="Version v1.10.3" />
-  <img src="https://img.shields.io/badge/Node.js-18+-22c55e?style=flat-square&logo=node.js&logoColor=white" alt="Node.js 18+" />
+  <img src="https://img.shields.io/badge/Version-v2.0.0-38bdf8?style=flat-square" alt="Version v2.0.0" />
+  <img src="https://img.shields.io/badge/Node.js-22.12+-22c55e?style=flat-square&logo=node.js&logoColor=white" alt="Node.js 22.12+" />
   <img src="https://img.shields.io/badge/Platform-Windows%20x64%20(Region)%20%C2%B7%20macOS%2FLinux%20(Fonts)-64748b?style=flat-square" alt="Platforms: Windows x64 (Region Fix) · macOS/Linux (Fonts)" />
   <img src="https://img.shields.io/badge/License-MIT-f59e0b?style=flat-square" alt="License MIT" />
 </p>
@@ -44,13 +44,13 @@
 ## 🚀 Prerequisites & Quick Start
 
 > [!NOTE]
-> **Mandatory Prerequisite:** **[Node.js](https://nodejs.org/) v18 or higher** must be installed on your machine.
+> **Mandatory Prerequisite:** **[Node.js](https://nodejs.org/) v22.12 or higher** must be installed on your machine.
 
 ### 📦 Option 1: Portable Package ZIP
 
 *No `npm install` or internet required during patching — required packages come pre-bundled.*
 
-1. Install **Node.js 18+** on Windows. Node.js is a system prerequisite and is not included in the package.
+1. Install **Node.js 22.12+** on Windows. Node.js is a system prerequisite and is not included in the package.
 2. Download the latest ZIP from [Releases](https://github.com/RahmanTabeshan/Antigravity-Patcher/releases/latest) and extract all files together.
 3. Run `Antigravity Patcher.exe` from the extracted folder.
 4. Choose the **Fonts & Appearance** or **Region Fix** tab. Close **Antigravity** before applying or restoring changes.
@@ -72,7 +72,7 @@ npm run gui
 
 ## 🔤 Bundled & Custom Fonts
 
-All 8 bundled font families are free and open-source under the **SIL Open Font License 1.1**:
+All 8 bundled font families are free and open-source under the **SIL Open Font License 1.1**; each family ships its license at `fonts/<Family>/OFL.txt` (Sahel, Samim, and Shabnam also include `APACHE-2.0.txt` for their Latin glyph portions):
 
 | Font | Available Weights | Style Notes |
 | :--- | :--- | :--- |

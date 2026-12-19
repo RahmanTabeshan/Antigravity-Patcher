@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Antigravity Patcher GUI (Synchronized with font-patcher.js via font-core.js)
- * Ravesh-e estefade: node font-gui.js [--port=4545] [--asar=<path>] [--no-open]
+ * Usage: node font-gui.js [--port=4545] [--asar=<path>] [--no-open]
  */
 
 const http = require('http');
@@ -18,8 +18,8 @@ const {
   MIN_LINE_HEIGHT,
   MAX_LINE_HEIGHT,
   scanLocalFonts,
-  getFontFamilies,
-  getFontWeightsByFamily,
+  getFontFamiliesFromEntries,
+  getFontWeightsByFamilyFromEntries,
   checkAntigravityRunning,
   findAsarPath,
   getPaths,
@@ -65,7 +65,7 @@ function parseGuiArgs(argv) {
 
 function buildHtmlPage(fontsDir = PROJECT_FONTS_DIR) {
   const entries = scanLocalFonts(fontsDir);
-  const guiFontFaces = buildFontFaceCSS(entries, '/fonts/');
+  const guiFontFaces = buildFontFaceCSS(entries, '/fonts/').replace(/<\/style/gi, '<\\/style');
 
   return `<!DOCTYPE html>
 <html lang="fa" dir="rtl">
@@ -73,9 +73,10 @@ function buildHtmlPage(fontsDir = PROJECT_FONTS_DIR) {
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Antigravity Patcher v${APP_VERSION}</title>
-  <style>
+  <style id="guiFontFaces">
 ${guiFontFaces}
-
+  </style>
+  <style>
     :root {
       --bg: #0e1015;
       --card: #161922;
@@ -1285,6 +1286,10 @@ ${guiFontFaces}
       updatePreview();
     }
 
+    function escapeCssFontName(name) {
+      return String(name || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/[\r\n]/g, ' ');
+    }
+
     function renderWeightOptions() {
       if (!weightOptionsEl) return;
       const weights = getWeightsForFont(selectedFont);
@@ -1295,7 +1300,7 @@ ${guiFontFaces}
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'weight-chip' + (w === selectedWeight ? ' active' : '');
-        btn.style.fontFamily = "'" + selectedFont + "', 'Vazirmatn', sans-serif";
+        btn.style.fontFamily = "'" + escapeCssFontName(selectedFont) + "', 'Vazirmatn', sans-serif";
         btn.style.fontWeight = String(w);
         btn.onclick = () => selectWeight(w);
 
@@ -1340,13 +1345,13 @@ ${guiFontFaces}
       sizeInput.value = size;
       sizeLabel.textContent = size + 'px';
 
-      const stack = "'" + selectedFont + "', 'Vazirmatn', sans-serif";
+      const stack = "'" + escapeCssFontName(selectedFont) + "', 'Vazirmatn', sans-serif";
       previewUser.style.fontFamily = stack;
       previewUser.style.fontWeight = String(selectedWeight);
       previewUser.style.fontSize = size + 'px';
       previewUser.style.lineHeight = String(lineHeight);
       applyDirectionStyle(previewUser, selectedChatRtl);
-      previewUser.style.alignSelf = selectedChatRtl === true ? 'flex-start' : 'flex-end';
+      previewUser.style.alignSelf = selectedChatRtl === false ? 'flex-end' : 'flex-start';
 
       previewModel.style.fontFamily = stack;
       previewModel.style.fontWeight = String(selectedWeight);
@@ -1481,7 +1486,7 @@ ${guiFontFaces}
 
         const sample = document.createElement('div');
         sample.className = 'font-card-sample';
-        sample.style.fontFamily = "'" + font + "', sans-serif";
+        sample.style.fontFamily = "'" + escapeCssFontName(font) + "', sans-serif";
         sample.style.fontWeight = String(resolveWeightForFont(font, selectedWeight));
         sample.textContent = 'نمونه متن فارسی · 123456';
 
@@ -1561,7 +1566,8 @@ ${guiFontFaces}
 
       if (status.patched) {
         patchBadge.className = 'badge badge-ok';
-        const verLabel = status.patchedAppVersion ? ('v' + status.patchedAppVersion) : ('schema v' + status.patchVersion);
+        const toolVersion = status.patcherVersion || status.patchedAppVersion;
+        const verLabel = toolVersion ? ('ابزار v' + toolVersion) : ('schema v' + status.patchVersion);
         patchBadge.textContent = 'پچ فعال (' + verLabel + ')';
       } else if (status.asarUpdated) {
         patchBadge.className = 'badge badge-warn';
@@ -1582,7 +1588,15 @@ ${guiFontFaces}
       }
     }
 
+    function updateGuiFontFaces(cssText) {
+      const styleEl = document.getElementById('guiFontFaces');
+      if (styleEl && typeof cssText === 'string') {
+        styleEl.textContent = cssText;
+      }
+    }
+
     function applyLoadedData(status) {
+      if (typeof status.fontFaces === 'string') updateGuiFontFaces(status.fontFaces);
       if (Array.isArray(status.fonts) && status.fonts.length > 0) {
         allFonts = status.fonts;
         fontWeightsMap = status.fontWeights || {};
@@ -1676,6 +1690,9 @@ ${guiFontFaces}
         const res = await r.json();
         if (res.success && res.status) {
           renderRegionStatus(res.status);
+          if (res.asarSynced && res.patchStatus) applyLoadedData(res.patchStatus);
+          else if (res.patchStatus) syncStatusAndFonts(res.patchStatus);
+          else if (res.asarSynced) await refreshStatus();
           document.getElementById('regionPathOverrideBox').classList.remove('visible');
           showToast('✅ مسیر فایل Antigravity ثبت شد.', 'success');
         } else {
@@ -1936,6 +1953,7 @@ ${guiFontFaces}
 
     function syncStatusAndFonts(status) {
       if (!status) return;
+      if (typeof status.fontFaces === 'string') updateGuiFontFaces(status.fontFaces);
       if (Array.isArray(status.fonts)) {
         allFonts = status.fonts;
         fontWeightsMap = status.fontWeights || {};
@@ -2041,7 +2059,9 @@ ${guiFontFaces}
           if (res.status) syncStatusAndFonts(res.status);
           updateDirtyState();
           const msg = res.status && res.status.patched
-            ? '✅ تنظیمات ذخیره شد. برای اعمال تغییر، Antigravity را ری‌استارت کنید.'
+            ? (res.fontsSynced === false
+              ? '✅ تنظیمات ذخیره شد. چون Antigravity باز است، انتقال فونت‌ها پس از بستن برنامه انجام می‌شود.'
+              : '✅ تنظیمات ذخیره شد. برای اعمال تغییر، Antigravity را ری‌استارت کنید.')
             : '✅ تنظیمات ذخیره شد. برای فعال‌سازی روی برنامه، «اعمال پچ و ذخیره» را بزنید.';
           showToast(msg, 'success');
         } else {
@@ -2213,7 +2233,15 @@ function resolveResourcesDir(managerPath) {
   return dir;
 }
 
-function createAppServer({ initialAsarPath = null, initialManagerPath = null, fontsDir = PROJECT_FONTS_DIR, checkUpdateFn = checkToolUpdate, installAsarFn = installAsarPackage } = {}) {
+function createAppServer({
+  initialAsarPath = null,
+  initialManagerPath = null,
+  fontsDir = PROJECT_FONTS_DIR,
+  checkUpdateFn = checkToolUpdate,
+  installAsarFn = installAsarPackage,
+  checkAntigravityRunningFn = checkAntigravityRunning,
+  openFolderFn = null,
+} = {}) {
   let currentAsarPath = findAsarPath(initialAsarPath);
   let currentManagerPath = initialManagerPath
     ? resolveManagerPath(initialManagerPath)
@@ -2239,7 +2267,7 @@ function createAppServer({ initialAsarPath = null, initialManagerPath = null, fo
     const resourcesDir = snapshot.managerPath ? resolveResourcesDir(snapshot.managerPath) : null;
     const managerAsar = resourcesDir ? path.join(resourcesDir, 'app.asar') : null;
     const runningState = managerAsar && fs.existsSync(managerAsar)
-      ? checkAntigravityRunning(managerAsar)
+      ? checkAntigravityRunningFn(managerAsar)
       : { running: false, pids: [] };
     const managerState = snapshot.managerPath
       ? checkManagerRunning(snapshot.managerPath)
@@ -2285,13 +2313,32 @@ function createAppServer({ initialAsarPath = null, initialManagerPath = null, fo
     }
   }
 
+  function buildFontCatalog() {
+    const entries = scanLocalFonts(fontsDir);
+    return {
+      entries,
+      fonts: getFontFamiliesFromEntries(entries),
+      fontWeights: getFontWeightsByFamilyFromEntries(entries),
+      fontFaces: buildFontFaceCSS(entries, '/fonts/'),
+    };
+  }
+
+  function getPatchStatusPayload() {
+    const catalog = buildFontCatalog();
+    const status = getPatchStatus(currentAsarPath, fontsDir, catalog.entries, { checkRunningFn: checkAntigravityRunningFn });
+    return {
+      ...status,
+      fontFaces: catalog.fontFaces,
+    };
+  }
+
   function rejectIfAntigravityRunning(res) {
-    const runningState = checkAntigravityRunning(currentAsarPath);
+    const runningState = checkAntigravityRunningFn(currentAsarPath);
     if (!runningState.running) return false;
     sendJson(res, 409, {
       success: false,
       error: 'برنامه Antigravity هنوز باز است. لطفاً ابتدا آن را کاملاً ببندید و دوباره تلاش کنید.',
-      status: getPatchStatus(currentAsarPath, fontsDir),
+      status: getPatchStatusPayload(),
     });
     return true;
   }
@@ -2357,7 +2404,7 @@ function createAppServer({ initialAsarPath = null, initialManagerPath = null, fo
     }
 
     if (req.method === 'GET' && pathname === '/api/status') {
-      sendJson(res, 200, getPatchStatus(currentAsarPath, fontsDir));
+      sendJson(res, 200, getPatchStatusPayload());
       return;
     }
 
@@ -2367,9 +2414,11 @@ function createAppServer({ initialAsarPath = null, initialManagerPath = null, fo
     }
 
     if (req.method === 'GET' && pathname === '/api/fonts') {
+      const catalog = buildFontCatalog();
       sendJson(res, 200, {
-        fonts: getFontFamilies(fontsDir),
-        fontWeights: getFontWeightsByFamily(fontsDir),
+        fonts: catalog.fonts,
+        fontWeights: catalog.fontWeights,
+        fontFaces: catalog.fontFaces,
       });
       return;
     }
@@ -2401,8 +2450,17 @@ function createAppServer({ initialAsarPath = null, initialManagerPath = null, fo
         currentManagerPath = found;
         const linkedResources = resolveResourcesDir(found);
         const linkedAsar = linkedResources ? findAsarPath(linkedResources) : null;
-        if (linkedAsar) currentAsarPath = linkedAsar;
-        sendJson(res, 200, { success: true, status: getRegionSnapshot() });
+        let asarSynced = false;
+        if (linkedAsar) {
+          currentAsarPath = linkedAsar;
+          asarSynced = true;
+        }
+        sendJson(res, 200, {
+          success: true,
+          status: getRegionSnapshot(),
+          asarSynced,
+          patchStatus: currentAsarPath ? getPatchStatusPayload() : null,
+        });
       } catch (e) {
         sendJson(res, e.statusCode || 500, { success: false, error: e.message });
       }
@@ -2433,7 +2491,7 @@ function createAppServer({ initialAsarPath = null, initialManagerPath = null, fo
       isBusy = true;
       try {
         await installAsarFn();
-        sendJson(res, 200, { success: true, status: getPatchStatus(currentAsarPath, fontsDir) });
+        sendJson(res, 200, { success: true, status: getPatchStatusPayload() });
       } catch (e) {
         sendJson(res, 500, { success: false, error: e.message });
       } finally {
@@ -2453,7 +2511,7 @@ function createAppServer({ initialAsarPath = null, initialManagerPath = null, fo
         currentAsarPath = found;
         const linkedManager = resolveManagerPath(found);
         if (linkedManager) currentManagerPath = linkedManager;
-        sendJson(res, 200, { success: true, status: getPatchStatus(currentAsarPath, fontsDir) });
+        sendJson(res, 200, { success: true, status: getPatchStatusPayload() });
       } catch (e) {
         sendJson(res, e.statusCode || 500, { success: false, error: e.message });
       }
@@ -2468,11 +2526,17 @@ function createAppServer({ initialAsarPath = null, initialManagerPath = null, fo
         }
         const body = await readJsonBody(req);
         const saved = saveConfig(currentAsarPath, body);
-        const status = getPatchStatus(currentAsarPath, fontsDir);
+        const status = getPatchStatusPayload();
+        let fontsSynced = null;
         if (status.patched) {
-          syncFontsToResources(getPaths(currentAsarPath).targetFontsDir, fontsDir);
+          if (status.antigravityRunning) {
+            fontsSynced = false;
+          } else {
+            syncFontsToResources(getPaths(currentAsarPath).targetFontsDir, fontsDir);
+            fontsSynced = true;
+          }
         }
-        sendJson(res, 200, { success: true, config: saved, status });
+        sendJson(res, 200, { success: true, config: saved, fontsSynced, status });
       } catch (e) {
         sendJson(res, e.statusCode || 400, { success: false, error: e.message });
       }
@@ -2483,7 +2547,9 @@ function createAppServer({ initialAsarPath = null, initialManagerPath = null, fo
       try {
         const fontsRoot = path.resolve(fontsDir);
         fs.mkdirSync(fontsRoot, { recursive: true });
-        if (process.platform === 'win32') {
+        if (openFolderFn) {
+          await openFolderFn(fontsRoot);
+        } else if (process.platform === 'win32') {
           const child = spawn('explorer.exe', [fontsRoot], { detached: true, stdio: 'ignore' });
           child.unref();
         } else {
@@ -2530,7 +2596,7 @@ function createAppServer({ initialAsarPath = null, initialManagerPath = null, fo
         sendJson(res, 200, {
           success: true,
           config: result.config,
-          status: getPatchStatus(currentAsarPath, fontsDir),
+          status: getPatchStatusPayload(),
         });
       } catch (e) {
         sendJson(res, e.statusCode || 500, { success: false, error: e.message });
@@ -2555,7 +2621,7 @@ function createAppServer({ initialAsarPath = null, initialManagerPath = null, fo
         restorePatch({ asarPath: currentAsarPath });
         sendJson(res, 200, {
           success: true,
-          status: getPatchStatus(currentAsarPath, fontsDir),
+          status: getPatchStatusPayload(),
         });
       } catch (e) {
         sendJson(res, e.statusCode || 500, { success: false, error: e.message });
@@ -2580,12 +2646,12 @@ if (require.main === module) {
       if (args.openBrowser) openBrowserUrl(targetUrl);
       process.exit(0);
     }
-    console.error('❌ Khata dar ejraye server:', e.message);
+    console.error('❌ Error starting server:', e.message);
     process.exit(1);
   });
 
   server.listen(args.port, '127.0.0.1', () => {
-    console.log('\n✅ GUI ba movafaghiyat ejra shod!');
+    console.log('\n✅ GUI server started successfully!');
     console.log('🌐 Address:');
     console.log(`   ${targetUrl}\n`);
     if (args.openBrowser) openBrowserUrl(targetUrl);

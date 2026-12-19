@@ -9,8 +9,8 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Antigravity Patcher")]
 [assembly: AssemblyDescription("GUI Launcher for Antigravity Patcher")]
 [assembly: AssemblyProduct("Antigravity Patcher")]
-[assembly: AssemblyVersion("1.10.3.0")]
-[assembly: AssemblyFileVersion("1.10.3.0")]
+[assembly: AssemblyVersion("2.0.0.0")]
+[assembly: AssemblyFileVersion("2.0.0.0")]
 
 internal static class AntigravityLauncher
 {
@@ -37,8 +37,8 @@ internal static class AntigravityLauncher
         if (node == null)
         {
             string msg = olderVersion != null
-                ? "نسخهٔ فعلی Node.js (" + olderVersion + ") قدیمی است. برای اجرای برنامه، Node.js نسخهٔ 18 یا بالاتر را نصب کنید."
-                : "Node.js نسخهٔ 18 یا بالاتر روی سیستم پیدا نشد. ابتدا Node.js را نصب کنید.";
+                ? "نسخهٔ فعلی Node.js (" + olderVersion + ") قدیمی است. برای اجرای برنامه، Node.js نسخهٔ 22.12 یا بالاتر را نصب کنید."
+                : "Node.js نسخهٔ 22.12 یا بالاتر روی سیستم پیدا نشد. ابتدا Node.js را نصب کنید.";
             MessageBox.Show(msg, AppTitle, MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
@@ -50,7 +50,7 @@ internal static class AntigravityLauncher
             var start = new ProcessStartInfo
             {
                 FileName = node,
-                Arguments = "\"font-gui.js\"",
+                Arguments = "\"" + gui + "\"",
                 WorkingDirectory = folder,
                 UseShellExecute = false,
                 CreateNoWindow = true,
@@ -116,16 +116,22 @@ internal static class AntigravityLauncher
         {
             if (!File.Exists(candidate)) continue;
             string versionText;
-            int major = ReadNodeMajorVersion(candidate, out versionText);
-            if (major >= 18) return candidate;
-            if (major > 0 && olderVersionFound == null) olderVersionFound = versionText;
+            int major;
+            int minor;
+            if (ReadNodeMajorMinorVersion(candidate, out major, out minor, out versionText))
+            {
+                if (major > 22 || (major == 22 && minor >= 12)) return candidate;
+                if (olderVersionFound == null) olderVersionFound = versionText;
+            }
         }
 
         return null;
     }
 
-    private static int ReadNodeMajorVersion(string nodePath, out string versionText)
+    private static bool ReadNodeMajorMinorVersion(string nodePath, out int major, out int minor, out string versionText)
     {
+        major = -1;
+        minor = -1;
         versionText = null;
         try
         {
@@ -140,22 +146,23 @@ internal static class AntigravityLauncher
             };
             using (Process proc = Process.Start(psi))
             {
-                if (proc == null) return -1;
+                if (proc == null) return false;
                 string output = proc.StandardOutput.ReadToEnd().Trim();
-                if (!proc.WaitForExit(3000) || proc.ExitCode != 0) return -1;
+                if (!proc.WaitForExit(3000) || proc.ExitCode != 0) return false;
                 versionText = output;
                 string clean = output.StartsWith("v", StringComparison.OrdinalIgnoreCase)
                     ? output.Substring(1)
                     : output;
-                int dot = clean.IndexOf('.');
-                string majorPart = dot > 0 ? clean.Substring(0, dot) : clean;
-                int major;
-                return int.TryParse(majorPart, out major) ? major : -1;
+                string[] parts = clean.Split('.');
+                if (parts.Length < 2) return false;
+                if (!int.TryParse(parts[0], out major)) return false;
+                if (!int.TryParse(parts[1], out minor)) return false;
+                return true;
             }
         }
         catch
         {
-            return -1;
+            return false;
         }
     }
 
@@ -163,13 +170,14 @@ internal static class AntigravityLauncher
     {
         try
         {
+            string expectedGui = Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "font-gui.js"));
             using (var searcher = new ManagementObjectSearcher("SELECT ProcessId, CommandLine FROM Win32_Process WHERE Name = 'node.exe'"))
             using (ManagementObjectCollection results = searcher.Get())
             {
                 foreach (ManagementObject obj in results)
                 {
                     string cmd = obj["CommandLine"] as string;
-                    if (string.IsNullOrEmpty(cmd) || cmd.IndexOf("font-gui.js", StringComparison.OrdinalIgnoreCase) < 0)
+                    if (string.IsNullOrEmpty(cmd) || cmd.IndexOf(expectedGui, StringComparison.OrdinalIgnoreCase) < 0)
                     {
                         continue;
                     }

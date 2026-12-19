@@ -7,6 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-19
+### Added
+- Cross-process `.agylock` locking (`acquireFileLock`) with stale/dead-PID recovery serialized through a short-lived reap guard so concurrent cleanup has a single winner.
+- Dependency-free ASAR header reading, structured PowerShell UTF-8 registry discovery (preserving non-ASCII install paths), and regression tests for all hardening fixes.
+- Per-family SIL OFL 1.1 license files (`fonts/<Family>/OFL.txt`) plus Apache-2.0 notices for the Latin glyph portions of Sahel, Samim, and Shabnam; the portable build now validates them before packaging.
+- `patcherVersion` in patch status (keeping `patchedAppVersion` as a compatibility alias), `fontFaces` in GUI status payloads, and font synchronization for CLI `--save-only` when `app.asar` is already patched.
+
+### Fixed
+- `applyPatch()` extracts, injects, and packs before modifying backup, fonts, or config, stages font updates before swapping `resources/antigravity-fonts`, and guards backup rollback with `asarReplaced` so a post-swap metadata/config failure never deletes or reverts a valid backup.
+- `applyPatch()` no longer overwrites a valid unpatched backup when re-applying over an already-patched `app.asar`; patched-state detection now covers every main-entry candidate, matching `findMainJs()`. Stale backups are refreshed after an Antigravity update even when patch metadata is missing.
+- `replaceFileSafely()` no longer deletes `targetFile` before `renameSync`, rolls back from `.prev-*` on fallback errors, rejects directory targets, and ignores temp cleanup errors after a successful copy; `writeFileAtomically()` adds random temp suffixes for config and metadata writes.
+- `runAsarCommand()` eliminates raw `shell: true` command interpolation (searches `PATH` for `npx-cli.js`, uses `shell: false` on POSIX, and gives a clear install error on Windows when `npx-cli.js` is absent).
+- `isValidUnpatchedAsarBackup()` reuses `readAsarHeader()`, scans all main-entry candidates, and rejects empty archives without a main entry; `restorePatch()` verifies `meta.backupAsarHash` before restoring and refuses to restore when the current `app.asar` is unpatched.
+- `readAsarEntry()` validates offsets and entry sizes against the actual archive file size before allocating buffers.
+- `findAsarPath()` rejects non-`.asar` custom paths, strips surrounding quotes, expands `%ENV%` variables for both custom paths and `ANTIGRAVITY_ASAR`, picks the highest Antigravity version across multiple Windows installs (matching `findManagerBinary()`), and passes the target platform into candidate deduplication.
+- `resolveManagerPath()` supports `<install>/resources/language_server.exe` and case-insensitive environment expansion; `readAntigravityVersion()` supports root-level `language_server.exe` with nested `resources/app.asar`.
+- `findRegistryInstallRoots()` falls back to `reg.exe` when PowerShell prints non-JSON output without `HKEY_` records; `compareVersionStrings()` respects SemVer prerelease ordering.
+- `checkManagerRunning()` and `checkAntigravityRunning()` force UTF-8 PowerShell output and filter by `ExecutablePath` (with `EBUSY`/`ETXTBSY`-only write-probe fallback) so unrelated installations and read-only files are not falsely reported as running; failed lock metadata writes remove the lock file.
+- `buildFontFaceRules()`, `buildCssFromSpec()`, and client-side GUI `style.fontFamily` assignments safely escape CSS font names; initial SSR `<style id="guiFontFaces">` escapes `</style`; icon exclusions target explicit icon class patterns (including `-icon ` and `material-icon`) instead of arbitrary substrings like `favicon`.
+- `fetchHttpsJson()` follows up to 3 HTTPS redirects, blocks HTTPS-to-HTTP downgrades, and detects redirect loops.
+- GUI refreshes `@font-face` CSS dynamically via a single `buildFontCatalog()` pass, preserves unsaved Font edits when Region path changes do not sync `app.asar`, skips font sync while Antigravity is running in `POST /api/save` (and CLI `--save-only`), fixes `previewUser` alignment in `auto` mode, and reports the patcher tool version accurately.
+- Injected Electron DOM helper scopes shadow-root updates to added nodes, caches discovered shadow roots without keeping detached roots (pruned automatically), and hooks `attachShadow` so shadow roots created after setup are styled too.
+
+### Changed
+- **Breaking:** Upgraded `@electron/asar` to `^4.3.4` (0 audit vulnerabilities) and raised the minimum Node.js requirement from `18` to `>=22.12.0` across `package.json`, lockfile, READMEs, launcher, and VBS.
+- Translated all remaining Finglish CLI/GUI/core log messages and comments to English.
+- Launcher/VBS stale process cleanup now matches only this project's `font-gui.js` path; `build-portable.ps1` runs tests first, validates the launcher executable/version even without `csc.exe`, and enforces bundled font license files.
+- Refreshed `docs/gui-preview.png` and expanded isolated regression coverage across runtime sanitizers, locks, atomic file replacement/rollback, safe `npx`, ASAR bounds, registry fallback, SemVer prereleases, HTTPS redirects, multi-install selection, process filtering, CSS escaping, dynamic GUI font faces, HTTP endpoints (including traversal & `409`), CLI `--save-only`, and scoped/shadow DOM updates.
+
 ## [1.10.3] - 2026-12-18
 ### Added
 - CLI support for Region Fix in `font-patcher.js` (`--region-status`, `--region-patch`, `--region-restore`, `--region-path=<path>`).

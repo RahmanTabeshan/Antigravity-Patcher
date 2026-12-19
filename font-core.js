@@ -4,7 +4,7 @@ const fs = require('fs');
 const https = require('https');
 const os = require('os');
 const path = require('path');
-const { findRegistryInstallRoots, readAsarEntry } = require('./region-patcher');
+const { findRegistryInstallRoots, readAsarEntry, readAsarHeader, acquireFileLock } = require('./region-patcher');
 
 const PROJECT_FONTS_DIR = path.join(__dirname, 'fonts');
 const INJECTION_MARKER = '/* === ANTIGRAVITY FONT PATCHER === */';
@@ -14,6 +14,18 @@ const MAX_FONT_SIZE = 72;
 const MIN_LINE_HEIGHT = 1.2;
 const MAX_LINE_HEIGHT = 2.4;
 const SEMVER_REGEX = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+([0-9A-Za-z.-]+))?$/;
+const HASH_CACHE_LIMIT = 64;
+const HASH_CACHE = new Map();
+
+function expandEnvVars(value, env = process.env) {
+  const sourceEnv = env || {};
+  return String(value || '').replace(/%([^%]+)%/g, (match, name) => {
+    if (Object.prototype.hasOwnProperty.call(sourceEnv, name)) return sourceEnv[name];
+    const lower = String(name).toLowerCase();
+    const key = Object.keys(sourceEnv).find(entry => entry.toLowerCase() === lower);
+    return key !== undefined ? sourceEnv[key] : match;
+  });
+}
 
 function readPackageVersion() {
   try {
@@ -22,7 +34,7 @@ function readPackageVersion() {
       return pkg.version.trim();
     }
   } catch (e) {}
-  return '1.10.3';
+  return '2.0.0';
 }
 
 const APP_VERSION = readPackageVersion();
@@ -175,7 +187,7 @@ function scanLocalFonts(fontsDir = PROJECT_FONTS_DIR) {
     const format = ext === '.ttf' ? 'truetype' : 'opentype';
     const detected = detectFamilyAndWeight(name);
     const family = categoryFolder || detected.family;
-    const weight = name.toLowerCase().endsWith('-vf') ? '100 900' : detectFontWeight(name);
+    const weight = detected.weight;
 
     entries.push({
       file: relFile.replace(/\\/g, '/'),
@@ -204,11 +216,7 @@ function scanLocalFonts(fontsDir = PROJECT_FONTS_DIR) {
   return entries;
 }
 
-/**
- * Return unique UI font family names with Vazirmatn prioritized first.
- */
-function getFontFamilies(fontsDir = PROJECT_FONTS_DIR) {
-  const entries = scanLocalFonts(fontsDir);
+function getFontFamiliesFromEntries(entries) {
   const families = Array.from(new Set(entries.map(e => e.family)));
 
   families.sort((a, b) => {
@@ -223,10 +231,13 @@ function getFontFamilies(fontsDir = PROJECT_FONTS_DIR) {
 }
 
 /**
- * Return sorted available numeric CSS weights for each local font family.
+ * Return unique UI font family names with Vazirmatn prioritized first.
  */
-function getFontWeightsByFamily(fontsDir = PROJECT_FONTS_DIR) {
-  const entries = scanLocalFonts(fontsDir);
+function getFontFamilies(fontsDir = PROJECT_FONTS_DIR) {
+  return getFontFamiliesFromEntries(scanLocalFonts(fontsDir));
+}
+
+function getFontWeightsByFamilyFromEntries(entries) {
   const map = new Map();
 
   for (const entry of entries) {
@@ -248,9 +259,20 @@ function getFontWeightsByFamily(fontsDir = PROJECT_FONTS_DIR) {
   return result;
 }
 
-function resolveAsarCandidate(candidatePath) {
+/**
+ * Return sorted available numeric CSS weights for each local font family.
+ */
+function getFontWeightsByFamily(fontsDir = PROJECT_FONTS_DIR) {
+  return getFontWeightsByFamilyFromEntries(scanLocalFonts(fontsDir));
+}
+
+function resolveAsarCandidate(candidatePath, env = process.env) {
   if (!candidatePath || !String(candidatePath).trim()) return null;
-  const resolved = path.resolve(String(candidatePath).trim().replace(/^"|"$/g, ''));
+  const unquoted = String(candidatePath).trim().replace(/^"(.*)"$/s, '$1').trim();
+  if (!unquoted) return null;
+  const expanded = expandEnvVars(unquoted, env);
+  if (/%[^%]+%/.test(expanded)) return null;
+  const resolved = path.resolve(expanded);
   try {
     if (!fs.existsSync(resolved)) return null;
     const stat = fs.statSync(resolved);
@@ -269,53 +291,87 @@ function resolveAsarCandidate(candidatePath) {
   return null;
 }
 
+function readAppVersionFromAsar(asarPath) {
+  try {
+    const raw = readAsarEntry(asarPath, 'package.json');
+    if (!raw) return null;
+    const metadata = JSON.parse(raw.toString('utf8'));
+    const productName = `${metadata.productName || ''} ${metadata.name || ''}`;
+    const candidate = String(metadata.version || '').trim();
+    if (/antigravity/i.test(productName) && parseSemver(candidate)) {
+      return candidate;
+    }
+  } catch (e) {}
+  return null;
+}
+
+function pickBestAsarCandidate(candidatePaths, platform = process.platform) {
+  const unique = Array.from(new Map(
+    candidatePaths.map(p => [platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p), path.resolve(p)])
+  ).values());
+  if (unique.length <= 1) return unique[0] || null;
+  unique.sort((a, b) => {
+    const verA = readAppVersionFromAsar(a);
+    const verB = readAppVersionFromAsar(b);
+    if (verA && verB) {
+      const diff = compareSemver(verB, verA);
+      if (diff !== 0) return diff;
+    } else if (verA || verB) {
+      return verB ? 1 : -1;
+    }
+    try {
+      return fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs;
+    } catch (e) {
+      return 0;
+    }
+  });
+  return unique[0] || null;
+}
+
 /**
  * Resolve Antigravity's app.asar path from an optional override, standard defaults,
  * environment variables, or Windows uninstall registry entries.
  */
 function findAsarPath(customPath, options = {}) {
   const env = options.env || process.env;
-  const candidateInput = (customPath || env.ANTIGRAVITY_ASAR || '').trim();
-  if (candidateInput) {
-    const resolved = path.resolve(candidateInput);
-    if (fs.existsSync(resolved)) {
-      const stat = fs.statSync(resolved);
-      if (stat.isFile()) return resolved;
-      if (stat.isDirectory()) {
-        const direct = path.join(resolved, 'app.asar');
-        if (fs.existsSync(direct)) return direct;
-        const nested = path.join(resolved, 'resources', 'app.asar');
-        if (fs.existsSync(nested)) return nested;
-      }
-    }
-    return null;
+  const explicitCustom = typeof customPath === 'string' && customPath.trim() ? customPath.trim() : '';
+  if (explicitCustom) {
+    return resolveAsarCandidate(explicitCustom, env);
+  }
+  const envAsar = typeof env.ANTIGRAVITY_ASAR === 'string' ? env.ANTIGRAVITY_ASAR.trim() : '';
+  if (envAsar) {
+    const resolvedEnvAsar = resolveAsarCandidate(envAsar, env);
+    if (resolvedEnvAsar) return resolvedEnvAsar;
   }
 
   const platform = options.platform || os.platform();
   let candidates = [];
 
   if (platform === 'win32') {
+    for (const explicitEnvDir of [env.ANTIGRAVITY_PATH, env.ANTIGRAVITY_INSTALL_PATH].filter(Boolean)) {
+      const hit = resolveAsarCandidate(explicitEnvDir, env);
+      if (hit) return hit;
+    }
+
     const localAppData = env.LOCALAPPDATA || '';
+    const discovered = [];
+    const addHit = (cand) => {
+      const hit = resolveAsarCandidate(cand, env);
+      if (hit) discovered.push(hit);
+    };
+
     candidates = [
-      env.ANTIGRAVITY_PATH,
-      env.ANTIGRAVITY_INSTALL_PATH,
       path.join(localAppData, 'Programs', 'antigravity', 'resources', 'app.asar'),
       path.join(localAppData, 'Programs', 'Antigravity', 'resources', 'app.asar'),
       'C:\\Program Files\\Antigravity\\resources\\app.asar',
       'C:\\Program Files (x86)\\Antigravity\\resources\\app.asar',
     ].filter(Boolean);
 
-    for (const cand of candidates) {
-      const hit = resolveAsarCandidate(cand);
-      if (hit) return hit;
-    }
+    for (const cand of candidates) addHit(cand);
 
     if (options.includeRegistry !== false) {
-      const regRoots = findRegistryInstallRoots({ platform, execFileSync: options.execFileSync });
-      for (const root of regRoots) {
-        const hit = resolveAsarCandidate(root);
-        if (hit) return hit;
-      }
+      const regRoots = findRegistryInstallRoots({ platform, execFileSync: options.execFileSync, env });
+      for (const root of regRoots) addHit(root);
     }
 
     const scanRoots = [
@@ -330,8 +386,7 @@ function findAsarPath(customPath, options = {}) {
       try {
         for (const name of fs.readdirSync(scanRoot)) {
           if (!name.toLowerCase().includes('antigravity')) continue;
-          const hit = resolveAsarCandidate(path.join(scanRoot, name));
-          if (hit) return hit;
+          addHit(path.join(scanRoot, name));
         }
       } catch (e) {}
     }
@@ -339,11 +394,11 @@ function findAsarPath(customPath, options = {}) {
     for (const entry of (env.PATH || '').split(path.delimiter)) {
       const dir = entry.trim().replace(/^"|"$/g, '');
       if (!dir) continue;
-      const hit = resolveAsarCandidate(dir) || resolveAsarCandidate(path.dirname(dir));
-      if (hit) return hit;
+      const hit = resolveAsarCandidate(dir, env) || resolveAsarCandidate(path.dirname(dir), env);
+      if (hit) discovered.push(hit);
     }
 
-    return null;
+    return pickBestAsarCandidate(discovered, platform);
   } else if (platform === 'darwin') {
     candidates = [
       '/Applications/Antigravity.app/Contents/Resources/app.asar',
@@ -436,7 +491,57 @@ function checkAntigravityRunning(asarPath, options = {}) {
         { encoding: 'utf8', timeout: 2500, windowsHide: true }
       );
       const pids = parseTasklistPids(out, processName);
-      return { running: pids.length > 0, pids, processName, executablePath: expectedExe };
+      if (pids.length === 0) {
+        return { running: false, pids: [], processName, executablePath: expectedExe };
+      }
+
+      const resolvedTarget = path.resolve(expectedExe).toLowerCase();
+      try {
+        const safeName = processName.replace(/'/g, "''");
+        const psOut = execFn(
+          'powershell.exe',
+          [
+            '-NoProfile',
+            '-NonInteractive',
+            '-ExecutionPolicy',
+            'Bypass',
+            '-Command',
+            '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8; ' +
+            `@(Get-CimInstance Win32_Process -Filter "Name='${safeName}'" -ErrorAction SilentlyContinue | Select-Object ProcessId,ExecutablePath) | ConvertTo-Json -Compress`,
+          ],
+          { encoding: 'utf8', timeout: 10000, windowsHide: true }
+        );
+        const parsed = JSON.parse(String(psOut || '').trim() || '[]');
+        const rows = Array.isArray(parsed) ? parsed : [parsed];
+        const matchedPids = [];
+        let sawAnyPath = false;
+        for (const row of rows) {
+          if (!row || typeof row.ProcessId !== 'number') continue;
+          if (row.ExecutablePath) {
+            sawAnyPath = true;
+            if (path.resolve(String(row.ExecutablePath)).toLowerCase() === resolvedTarget) {
+              matchedPids.push(row.ProcessId);
+            }
+          }
+        }
+        if (sawAnyPath) {
+          return { running: matchedPids.length > 0, pids: matchedPids, processName, executablePath: expectedExe };
+        }
+      } catch (_) {}
+
+      const openFn = options.openSync || fs.openSync;
+      const closeFn = options.closeSync || fs.closeSync;
+      try {
+        const probeFd = openFn(expectedExe, 'r+');
+        try { closeFn(probeFd); } catch (_) {}
+        return { running: false, pids: [], processName, executablePath: expectedExe };
+      } catch (probeError) {
+        const code = probeError && probeError.code;
+        if (code === 'EBUSY' || code === 'ETXTBSY') {
+          return { running: true, pids, processName, executablePath: expectedExe };
+        }
+        return { running: false, pids: [], processName, executablePath: expectedExe };
+      }
     }
 
     const out = execFn('pgrep', ['-x', processName], { encoding: 'utf8', timeout: 2000 });
@@ -599,13 +704,20 @@ function buildFontFaceRules(entries, urlPrefix, extraFontName) {
   if (!entries || entries.length === 0) return '';
 
   const prefix = urlPrefix || 'font://local/';
+  function escapeCssString(value) {
+    return String(value || '')
+      .replace(/\\/g, '\\\\')
+      .replace(/'/g, "\\'")
+      .replace(/[\r\n]/g, ' ')
+      .replace(/</g, '\\3c ');
+  }
   function encodeRelPath(relPath) {
     return String(relPath).split('/').map(encodeURIComponent).join('/');
   }
   function formatRule(family, file, format, weight) {
     return "@font-face {\n" +
-      "  font-family: '" + family + "';\n" +
-      "  src: url('" + prefix + encodeRelPath(file) + "') format('" + format + "');\n" +
+      "  font-family: '" + escapeCssString(family) + "';\n" +
+      "  src: url('" + prefix + encodeRelPath(file) + "') format('" + escapeCssString(format) + "');\n" +
       "  font-weight: " + weight + ";\n" +
       "  font-style: normal;\n" +
       "  font-display: swap;\n" +
@@ -681,8 +793,9 @@ function buildCssFromSpec(entries, rawConfig, options) {
   ];
 
   const fontFaceCSS = buildFontFaceRules(entries, 'font://local/', uiFont);
-  const uiStack = "'" + uiFont + "', 'Segoe UI', Tahoma, sans-serif";
-  const fontExclusions = ":not(code):not(code *):not(pre):not(pre *):not(kbd):not(samp):not(.monaco-editor):not(.monaco-editor *):not(.xterm):not(.xterm *):not([class*=\"codicon\"]):not([class*=\"codicon\"] *):not([class*=\"icon\"]):not(svg):not(svg *)";
+  const safeUiFont = String(uiFont).replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/[\r\n]/g, ' ').replace(/</g, '\\3c ');
+  const uiStack = "'" + safeUiFont + "', 'Segoe UI', Tahoma, sans-serif";
+  const fontExclusions = ":not(code):not(code *):not(pre):not(pre *):not(kbd):not(samp):not(.monaco-editor):not(.monaco-editor *):not(.xterm):not(.xterm *):not([class*=\"codicon\"]):not([class*=\"codicon\"] *):not([class^=\"icon-\"]):not([class*=\" icon-\"]):not([class$=\"-icon\"]):not([class*=\"-icon \"]):not([class*=\"-icon-\"]):not(.icon):not(.icon *):not([class*=\"material-icon\"]):not([class*=\"octicon\"]):not([class*=\"lucide\"]):not(svg):not(svg *)";
   const sizeExclusions = ":not(h1):not(h1 *):not(h2):not(h2 *):not(h3):not(h3 *):not(h4):not(h4 *):not(h5):not(h5 *):not(h6):not(h6 *):not(button):not(button *):not(nav):not(nav *):not(header):not(header *):not(.window-controls):not(.window-controls *):not([data-testid=\"conversation-list-sidebar\"]):not([data-testid=\"conversation-list-sidebar\"] *)" + fontExclusions;
   const codeList = "code, code *, pre, pre *, kbd, samp, .monaco-editor, .monaco-editor .view-lines, .monaco-editor .view-line, .monaco-editor .margin, .monaco-editor [class*=\"mtk\"]";
   const selStr = chatSelectors.join(', ');
@@ -839,19 +952,110 @@ function setupConversationDomFn(css, domOpts) {
       }
     }
 
-    function applyShadowCss(activeCss) {
-      const all = document.querySelectorAll('*');
-      for (let i = 0; i < all.length; i += 1) {
-        const sr = all[i].shadowRoot;
-        if (!sr) continue;
-        let st = sr.getElementById('__ag_font_patch__');
-        if (!st) {
-          st = document.createElement('style');
-          st.id = '__ag_font_patch__';
-          sr.appendChild(st);
-        }
-        if (st.textContent !== activeCss) st.textContent = activeCss;
+    function isShadowRootAttached(sr) {
+      if (!sr) return false;
+      const host = sr.host;
+      if (!host || typeof host.isConnected !== 'boolean') return true;
+      return host.isConnected;
+    }
+
+    function getShadowRootRegistry() {
+      const registry = Array.isArray(window.__agFontShadowRoots__) ? window.__agFontShadowRoots__ : (window.__agFontShadowRoots__ = []);
+      for (let i = registry.length - 1; i >= 0; i -= 1) {
+        if (!isShadowRootAttached(registry[i])) registry.splice(i, 1);
       }
+      return registry;
+    }
+
+    function collectShadowRoots(node, out) {
+      if (!node || node.nodeType !== 1) return;
+      if (node.shadowRoot && out.indexOf(node.shadowRoot) === -1) out.push(node.shadowRoot);
+      if (typeof node.querySelectorAll === 'function') {
+        const descendants = node.querySelectorAll('*');
+        for (let i = 0; i < descendants.length; i += 1) {
+          const sr = descendants[i].shadowRoot;
+          if (sr && out.indexOf(sr) === -1) out.push(sr);
+        }
+      }
+    }
+
+    function applyStyleToShadowRoot(sr, activeCss) {
+      if (!sr) return;
+      let st = typeof sr.getElementById === 'function' ? sr.getElementById('__ag_font_patch__') : null;
+      if (!st) {
+        st = document.createElement('style');
+        st.id = '__ag_font_patch__';
+        sr.appendChild(st);
+      }
+      if (st.textContent !== activeCss) st.textContent = activeCss;
+    }
+
+    function applyShadowCss(activeCss, scopeNodes) {
+      const registry = getShadowRootRegistry();
+      const targets = [];
+      const addTarget = sr => {
+        if (!isShadowRootAttached(sr)) return;
+        if (registry.indexOf(sr) === -1) registry.push(sr);
+        if (targets.indexOf(sr) === -1) targets.push(sr);
+      };
+      const cssChanged = window.__agAppliedFontCss__ !== activeCss;
+
+      if (Array.isArray(scopeNodes)) {
+        for (let i = 0; i < scopeNodes.length; i += 1) {
+          const node = scopeNodes[i];
+          if (node && node.nodeType === 1) {
+            const found = [];
+            collectShadowRoots(node, found);
+            for (let j = 0; j < found.length; j += 1) addTarget(found[j]);
+          }
+        }
+        if ((cssChanged || !window.__agShadowCssReady__) && registry.length) {
+          for (let i = 0; i < registry.length; i += 1) addTarget(registry[i]);
+        }
+      } else {
+        const found = [];
+        if (document.documentElement) collectShadowRoots(document.documentElement, found);
+        for (let i = 0; i < found.length; i += 1) addTarget(found[i]);
+        for (let i = 0; i < registry.length; i += 1) addTarget(registry[i]);
+      }
+
+      for (let i = 0; i < targets.length; i += 1) {
+        applyStyleToShadowRoot(targets[i], activeCss);
+      }
+      window.__agAppliedFontCss__ = activeCss;
+      window.__agShadowCssReady__ = true;
+    }
+
+    function styleDiscoveredShadowRoot(sr) {
+      if (!isShadowRootAttached(sr)) return;
+      const registry = getShadowRootRegistry();
+      if (registry.indexOf(sr) === -1) registry.push(sr);
+      if (window.__agLatestFontCss__) applyStyleToShadowRoot(sr, window.__agLatestFontCss__);
+    }
+
+    function installShadowRootHook() {
+      try {
+        const ElementCtor = window.Element;
+        if (!ElementCtor || !ElementCtor.prototype || typeof ElementCtor.prototype.attachShadow !== 'function') return;
+        if (window.__agAttachShadowHooked__) return;
+        const originalAttachShadow = ElementCtor.prototype.attachShadow;
+        ElementCtor.prototype.attachShadow = function() {
+          const sr = originalAttachShadow.apply(this, arguments);
+          try {
+            if (sr) {
+              styleDiscoveredShadowRoot(sr);
+              // Re-apply after the caller has populated (or replaced) the new shadow root's content.
+              setTimeout(function() {
+                try {
+                  if (sr) styleDiscoveredShadowRoot(sr);
+                } catch (e) {}
+              }, 0);
+            }
+          } catch (e) {}
+          return sr;
+        };
+        window.__agAttachShadowHooked__ = true;
+      } catch (e) {}
     }
 
     function syncAutoDirections() {
@@ -874,19 +1078,29 @@ function setupConversationDomFn(css, domOpts) {
 
     window.__agLatestFontCss__ = css;
     window.__agDirFlags__ = dirFlags;
+    installShadowRootHook();
     markConversationPanes();
     syncAutoDirections();
     applyShadowCss(css);
 
     if (!window.__agFontObserver__ && document.body && typeof MutationObserver === 'function') {
       let timer = null;
-      const obs = new MutationObserver(function() {
+      const pendingNodes = [];
+      const obs = new MutationObserver(function(mutations) {
+        if (Array.isArray(mutations)) {
+          for (let i = 0; i < mutations.length; i += 1) {
+            const added = mutations[i] && mutations[i].addedNodes;
+            if (!added) continue;
+            for (let j = 0; j < added.length; j += 1) pendingNodes.push(added[j]);
+          }
+        }
         if (timer) return;
         timer = setTimeout(function() {
           timer = null;
+          const nodes = pendingNodes.splice(0, pendingNodes.length);
           markConversationPanes();
           syncAutoDirections();
-          if (window.__agLatestFontCss__) applyShadowCss(window.__agLatestFontCss__);
+          if (window.__agLatestFontCss__) applyShadowCss(window.__agLatestFontCss__, nodes);
         }, 250);
       });
       obs.observe(document.body, { childList: true, subtree: true });
@@ -945,7 +1159,7 @@ ${INJECTION_MARKER}
           const format = ext === '.ttf' ? 'truetype' : 'opentype';
           const detected = detectFamilyAndWeight(name);
           const family = categoryFolder || detected.family;
-          const weight = name.toLowerCase().endsWith('-vf') ? '100 900' : detectFontWeight(name);
+          const weight = detected.weight;
           entries.push({ file: relFile.replace(/\\\\/g, '/'), name, ext: ext.slice(1), format, family, weight });
         };
         for (const item of items) {
@@ -1158,13 +1372,25 @@ function syncFontsToResources(targetFontsDir, fontsDir = PROJECT_FONTS_DIR) {
   return entries.length;
 }
 
-function findNpxCliPath() {
-  const nodeDir = path.dirname(process.execPath);
+function findNpxCliPath(options = {}) {
+  const execPath = options.execPath || process.execPath;
+  const env = options.env || process.env;
+  const existsFn = options.existsSync || fs.existsSync;
+  const nodeDir = path.dirname(execPath);
   const candidates = [
     path.join(nodeDir, 'node_modules', 'npm', 'bin', 'npx-cli.js'),
     path.join(nodeDir, '..', 'lib', 'node_modules', 'npm', 'bin', 'npx-cli.js'),
   ];
-  return candidates.find(p => fs.existsSync(p)) || null;
+  for (const entry of String(env.PATH || '').split(path.delimiter)) {
+    const dir = entry.trim().replace(/^"(.*)"$/s, '$1').trim();
+    if (!dir) continue;
+    candidates.push(path.join(dir, 'node_modules', 'npm', 'bin', 'npx-cli.js'));
+    candidates.push(path.join(dir, '..', 'lib', 'node_modules', 'npm', 'bin', 'npx-cli.js'));
+    candidates.push(path.join(dir, '..', 'node_modules', 'npm', 'bin', 'npx-cli.js'));
+  }
+  return candidates.find(p => {
+    try { return existsFn(p); } catch (e) { return false; }
+  }) || null;
 }
 
 function findNpmCliPath() {
@@ -1230,9 +1456,13 @@ function spawnAsync(command, args, { stdio = 'pipe', shell = false, cwd = undefi
   });
 }
 
-async function runAsarCommand(subcommand, source, target, stdio = 'pipe') {
+async function runAsarCommand(subcommand, source, target, stdio = 'pipe', options = {}) {
+  if (subcommand !== 'extract' && subcommand !== 'pack') {
+    throw new Error(`دستور نامعتبر ASAR: ${subcommand}`);
+  }
+  const loadAsar = options.loadAsar || (() => require('@electron/asar'));
   try {
-    const asar = require('@electron/asar');
+    const asar = loadAsar();
     if (subcommand === 'extract') asar.extractAll(source, target);
     else await asar.createPackage(source, target);
     return;
@@ -1240,13 +1470,20 @@ async function runAsarCommand(subcommand, source, target, stdio = 'pipe') {
     if (e.code !== 'MODULE_NOT_FOUND') throw e;
   }
 
-  const npxCli = findNpxCliPath();
+  const spawnFn = options.spawnAsync || spawnAsync;
+  const npxCli = options.npxCli !== undefined ? options.npxCli : findNpxCliPath(options);
   if (npxCli) {
-    await spawnAsync(process.execPath, [npxCli, '--yes', '@electron/asar', subcommand, source, target], { stdio });
+    await spawnFn(process.execPath, [npxCli, '--yes', '@electron/asar', subcommand, source, target], { stdio, shell: false });
     return;
   }
 
-  await spawnAsync(`npx --yes @electron/asar ${subcommand} "${source}" "${target}"`, [], { stdio, shell: true });
+  const platform = options.platform || process.platform;
+  if (platform !== 'win32') {
+    await spawnFn('npx', ['--yes', '@electron/asar', subcommand, source, target], { stdio, shell: false });
+    return;
+  }
+
+  throw new Error('پکیج @electron/asar نصب نیست و فایل npx-cli.js نیز پیدا نشد. لطفاً با دستور "npm install" پکیج را به‌صورت محلی نصب کنید.');
 }
 
 function runAsarExtract(asarFile, destDir, stdio = 'pipe') {
@@ -1276,62 +1513,157 @@ function sha256File(filePath) {
   return hash.digest('hex');
 }
 
-function isValidUnpatchedAsarBackup(backupPath) {
-  let fd = null;
+/**
+ * Cached SHA-256 helper keyed by absolute path, size, and modification time.
+ * Prevents re-hashing large app.asar files on every GUI status refresh while
+ * still detecting any file replacement or modification.
+ */
+function sha256FileCached(filePath) {
+  const resolved = path.resolve(filePath);
+  let stat;
   try {
-    fd = fs.openSync(backupPath, 'r');
-    const sizeBuf = Buffer.alloc(8);
-    if (fs.readSync(fd, sizeBuf, 0, 8, 0) !== 8) return { valid: false, reason: 'corrupt' };
-    const headerSize = sizeBuf.readUInt32LE(4);
-    if (headerSize < 8 || headerSize > 256 * 1024 * 1024) return { valid: false, reason: 'corrupt' };
-    const headerBuf = Buffer.alloc(headerSize);
-    if (fs.readSync(fd, headerBuf, 0, headerSize, 8) !== headerSize) return { valid: false, reason: 'corrupt' };
-    const stringSize = headerBuf.readUInt32LE(4);
-    if (stringSize <= 0 || 8 + stringSize > headerSize) return { valid: false, reason: 'corrupt' };
-    const header = JSON.parse(headerBuf.toString('utf8', 8, 8 + stringSize));
-    if (!header || typeof header !== 'object' || !header.files || typeof header.files !== 'object') {
-      return { valid: false, reason: 'corrupt' };
-    }
+    stat = fs.statSync(resolved);
   } catch (e) {
-    return { valid: false, reason: 'corrupt' };
-  } finally {
-    if (fd !== null) {
-      try { fs.closeSync(fd); } catch (e) {}
-    }
+    return sha256File(resolved);
   }
+  const cachePath = process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  const key = `${cachePath}|${stat.size}|${stat.mtimeMs}|${stat.ctimeMs}`;
+  if (HASH_CACHE.has(key)) {
+    const cached = HASH_CACHE.get(key);
+    HASH_CACHE.delete(key);
+    HASH_CACHE.set(key, cached);
+    return cached;
+  }
+  const digest = sha256File(resolved);
+  HASH_CACHE.set(key, digest);
+  while (HASH_CACHE.size > HASH_CACHE_LIMIT) {
+    const oldest = HASH_CACHE.keys().next().value;
+    HASH_CACHE.delete(oldest);
+  }
+  return digest;
+}
 
-  for (const candidate of ['dist/main.js', 'main.js']) {
+/**
+ * Return all candidate main entry paths inside an ASAR archive, mirroring findMainJs()
+ * ordering (dist/main.js, main.js, then top-level `*main*.js` files).
+ */
+function listAsarMainCandidates(asarPath) {
+  const candidates = [];
+  const add = candidate => {
+    if (candidate && candidates.indexOf(candidate) === -1) candidates.push(candidate);
+  };
+  add('dist/main.js');
+  add('main.js');
+  try {
+    const header = readAsarHeader(asarPath);
+    const files = header && header.files && typeof header.files === 'object' ? header.files : null;
+    if (files) {
+      Object.keys(files)
+        .filter(name => name.endsWith('.js') && name.includes('main'))
+        .sort()
+        .forEach(add);
+    }
+  } catch (e) {}
+  return candidates;
+}
+
+function isAsarPatched(asarPath) {
+  for (const candidate of listAsarMainCandidates(asarPath)) {
+    const buf = readAsarEntry(asarPath, candidate);
+    if (buf && buf.toString('utf8').includes(INJECTION_MARKER)) return true;
+  }
+  return false;
+}
+
+function isValidUnpatchedAsarBackup(backupPath) {
+  const header = readAsarHeader(backupPath);
+  if (!header) return { valid: false, reason: 'corrupt' };
+
+  const candidates = listAsarMainCandidates(backupPath);
+  let foundMain = false;
+  for (const candidate of candidates) {
     const buf = readAsarEntry(backupPath, candidate);
-    if (buf && buf.toString('utf8').includes(INJECTION_MARKER)) {
+    if (!buf) continue;
+    foundMain = true;
+    if (buf.toString('utf8').includes(INJECTION_MARKER)) {
       return { valid: false, reason: 'already_patched' };
     }
+  }
+  if (!foundMain) {
+    return { valid: false, reason: 'missing_main' };
   }
 
   return { valid: true, reason: null };
 }
 
-function replaceFileSafely(sourceTemp, targetFile) {
-  if (!fs.existsSync(sourceTemp) || fs.statSync(sourceTemp).size === 0) {
+function writeFileAtomically(targetFile, content, encoding = 'utf8') {
+  const tmpFile = `${targetFile}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  try {
+    fs.writeFileSync(tmpFile, content, encoding);
+    replaceFileSafely(tmpFile, targetFile);
+  } catch (err) {
+    try { fs.rmSync(tmpFile, { force: true }); } catch (e) {}
+    throw err;
+  }
+}
+
+function replaceFileSafely(sourceTemp, targetFile, options = {}) {
+  const renameFn = options.renameSync || fs.renameSync;
+  const copyFn = options.copyFileSync || fs.copyFileSync;
+  const rmFn = options.rmSync || fs.rmSync;
+  const existsFn = options.existsSync || fs.existsSync;
+  const statFn = options.statSync || fs.statSync;
+
+  if (!existsFn(sourceTemp) || statFn(sourceTemp).size === 0) {
     throw new Error('بستهٔ تولیدشده وجود ندارد یا خالی است.');
   }
 
-  if (fs.existsSync(targetFile)) {
-    fs.rmSync(targetFile, { force: true });
+  if (!existsFn(targetFile)) {
+    try {
+      renameFn(sourceTemp, targetFile);
+    } catch (e) {
+      copyFn(sourceTemp, targetFile);
+      try { rmFn(sourceTemp, { force: true }); } catch (rmErr) {}
+    }
+    return;
   }
+
+  if (statFn(targetFile).isDirectory()) {
+    throw new Error(`مسیر مقصد یک پوشه است و قابل جایگزینی با فایل نیست: ${targetFile}`);
+  }
+
   try {
-    fs.renameSync(sourceTemp, targetFile);
-  } catch (e) {
-    fs.copyFileSync(sourceTemp, targetFile);
-    fs.rmSync(sourceTemp, { force: true });
+    renameFn(sourceTemp, targetFile);
+    return;
+  } catch (directError) {
+    const prevFile = `${targetFile}.prev-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    renameFn(targetFile, prevFile);
+    try {
+      try {
+        renameFn(sourceTemp, targetFile);
+      } catch (e) {
+        copyFn(sourceTemp, targetFile);
+        try { rmFn(sourceTemp, { force: true }); } catch (rmErr) {}
+      }
+      try { rmFn(prevFile, { force: true }); } catch (e) {}
+    } catch (replaceError) {
+      try {
+        if (existsFn(prevFile) && !existsFn(targetFile)) {
+          renameFn(prevFile, targetFile);
+        }
+      } catch (rollbackError) {}
+      throw replaceError;
+    }
   }
 }
 
 /**
  * Inspect patch status for a given app.asar path (or auto-detected path).
  */
-function getPatchStatus(asarPath, fontsDir = PROJECT_FONTS_DIR) {
-  const families = getFontFamilies(fontsDir);
-  const fontWeights = getFontWeightsByFamily(fontsDir);
+function getPatchStatus(asarPath, fontsDir = PROJECT_FONTS_DIR, preScannedEntries = null, options = {}) {
+  const fontEntries = Array.isArray(preScannedEntries) ? preScannedEntries : scanLocalFonts(fontsDir);
+  const families = getFontFamiliesFromEntries(fontEntries);
+  const fontWeights = getFontWeightsByFamilyFromEntries(fontEntries);
   const asarPkg = getAsarBackendStatus();
   if (!asarPath) {
     return {
@@ -1344,6 +1676,7 @@ function getPatchStatus(asarPath, fontsDir = PROJECT_FONTS_DIR) {
       legacyPatched: false,
       asarUpdated: false,
       patchedAppVersion: null,
+      patcherVersion: null,
       patchVersion: null,
       antigravityRunning: false,
       antigravityPids: [],
@@ -1356,7 +1689,7 @@ function getPatchStatus(asarPath, fontsDir = PROJECT_FONTS_DIR) {
   }
 
   const paths = getPaths(asarPath);
-  const runCheck = checkAntigravityRunning(paths.asarPath);
+  const runCheck = (options.checkRunningFn || checkAntigravityRunning)(paths.asarPath);
   const asarExists = fs.existsSync(paths.asarPath);
   const hasBackup = fs.existsSync(paths.backupPath);
   let meta = null;
@@ -1371,7 +1704,9 @@ function getPatchStatus(asarPath, fontsDir = PROJECT_FONTS_DIR) {
   const schemaVer = meta && (meta.schemaVersion || meta.version)
     ? Number(meta.schemaVersion || meta.version)
     : null;
-  const patchedAppVersion = meta && typeof meta.appVersion === 'string' ? meta.appVersion : null;
+  const patchedToolVersion = meta && (typeof meta.patcherVersion === 'string' ? meta.patcherVersion : (typeof meta.appVersion === 'string' ? meta.appVersion : null));
+  // Legacy field name kept for API compatibility; it has always stored the patcher tool version.
+  const patchedAppVersion = patchedToolVersion;
   let asarUpdated = Boolean(
     meta &&
     meta.patchedAsarSize &&
@@ -1380,7 +1715,7 @@ function getPatchStatus(asarPath, fontsDir = PROJECT_FONTS_DIR) {
   );
   if (!asarUpdated && meta && meta.patchedAsarHash && asarExists) {
     try {
-      asarUpdated = sha256File(paths.asarPath) !== meta.patchedAsarHash;
+      asarUpdated = sha256FileCached(paths.asarPath) !== meta.patchedAsarHash;
     } catch (e) {}
   }
   const isCurrent = Boolean(schemaVer && schemaVer >= PATCH_SCHEMA_VERSION && !asarUpdated);
@@ -1400,6 +1735,7 @@ function getPatchStatus(asarPath, fontsDir = PROJECT_FONTS_DIR) {
     legacyPatched: isOutdated,
     asarUpdated,
     patchedAppVersion,
+    patcherVersion: patchedToolVersion,
     patchVersion: schemaVer,
     antigravityRunning: runCheck.running,
     antigravityPids: runCheck.pids,
@@ -1429,82 +1765,186 @@ async function applyPatch({ asarPath, config, fontsDir = PROJECT_FONTS_DIR, stdi
   }
 
   const paths = getPaths(asarPath);
-  const normalizedConfig = saveConfig(paths.asarPath, config || loadConfig(paths.asarPath));
-  const preStatus = getPatchStatus(paths.asarPath, fontsDir);
-
-  if (!fs.existsSync(paths.backupPath) || preStatus.asarUpdated) {
-    fs.copyFileSync(paths.asarPath, paths.backupPath);
-    onLog(`✅ File-e asli poshtibangiri shod: ${paths.backupPath}`);
-  } else {
-    onLog('ℹ️ File-e poshtiban az ghabl vojud darad.');
-  }
-
-  const copiedCount = syncFontsToResources(paths.targetFontsDir, fontsDir);
-  onLog(`📁 ${copiedCount} file font be masir-e Antigravity montaghel shod.`);
-
-  if (fs.existsSync(paths.workDir)) {
-    fs.rmSync(paths.workDir, { recursive: true, force: true });
-  }
-  if (fs.existsSync(paths.tempAsarPath)) {
-    fs.rmSync(paths.tempAsarPath, { force: true });
-  }
-
+  const releaseLock = acquireFileLock(`${paths.asarPath}.agylock`);
   try {
-    onLog('📦 Dar hal-e baz kardan-e app.asar...');
-    await runAsarExtract(paths.asarPath, paths.workDir, stdio);
+    const currentConfig = loadConfig(paths.asarPath);
+    const rawCfg = config && typeof config === 'object' ? config : currentConfig;
+    const normalizedConfig = normalizeConfig({
+      uiFont: rawCfg.uiFont !== undefined ? rawCfg.uiFont : currentConfig.uiFont,
+      uiFontWeight: rawCfg.uiFontWeight !== undefined ? rawCfg.uiFontWeight : currentConfig.uiFontWeight,
+      codeFont: rawCfg.codeFont !== undefined ? rawCfg.codeFont : currentConfig.codeFont,
+      uiFontSize: rawCfg.uiFontSize !== undefined ? rawCfg.uiFontSize : currentConfig.uiFontSize,
+      chatLineHeight: rawCfg.chatLineHeight !== undefined ? rawCfg.chatLineHeight : currentConfig.chatLineHeight,
+      chatRtl: rawCfg.chatRtl !== undefined ? normalizeRtlMode(rawCfg.chatRtl, currentConfig.chatRtl, true) : currentConfig.chatRtl,
+      chatInputRtl: rawCfg.chatInputRtl !== undefined ? normalizeRtlMode(rawCfg.chatInputRtl, currentConfig.chatInputRtl, true) : currentConfig.chatInputRtl,
+    }, { strict: true });
 
-    const mainJsPath = findMainJs(paths.workDir);
-    if (!mainJsPath) {
-      throw new Error('فایل main.js در بستهٔ app.asar پیدا نشد.');
+    if (fs.existsSync(paths.workDir)) {
+      fs.rmSync(paths.workDir, { recursive: true, force: true });
+    }
+    if (fs.existsSync(paths.tempAsarPath)) {
+      fs.rmSync(paths.tempAsarPath, { force: true });
     }
 
-    onLog(`📝 Taghrigh-e code dar: ${mainJsPath}`);
-    let content = fs.readFileSync(mainJsPath, 'utf8');
-    const markerRegex = /\/\* === ANTIGRAVITY FONT PATCHER === \*\/[\s\S]*?\/\* === ANTIGRAVITY FONT PATCHER === \*\//g;
-    content = content.replace(markerRegex, '').trimEnd();
+    let backupRollbackFile = null;
+    let backupCreated = false;
+    let stagedFontsDir = null;
+    let asarReplaced = false;
+    try {
+      // Extract, locate main.js, inject, and pack before mutating config, backup, or fonts
+      onLog('📦 Extracting app.asar...');
+      await runAsarExtract(paths.asarPath, paths.workDir, stdio);
 
-    const injectionCode = buildInjectionCode(fontEntries, normalizedConfig);
-    fs.writeFileSync(mainJsPath, `${content}\n${injectionCode}`, 'utf8');
+      const mainJsPath = findMainJs(paths.workDir);
+      if (!mainJsPath) {
+        throw new Error('فایل main.js در بستهٔ app.asar پیدا نشد.');
+      }
 
-    onLog('📦 Dar hal-e bastebandi-e mojadad-e app.asar...');
-    await runAsarPack(paths.workDir, paths.tempAsarPath, stdio);
-    replaceFileSafely(paths.tempAsarPath, paths.asarPath);
+      onLog(`📝 Injecting code into: ${mainJsPath}`);
+      const originalContent = fs.readFileSync(mainJsPath, 'utf8');
+      const currentIsPatched = originalContent.includes(INJECTION_MARKER) || isAsarPatched(paths.asarPath);
+      const markerRegex = /\/\* === ANTIGRAVITY FONT PATCHER === \*\/[\s\S]*?\/\* === ANTIGRAVITY FONT PATCHER === \*\//g;
+      const content = originalContent.replace(markerRegex, '').trimEnd();
 
-    const patchedAsarSize = fs.statSync(paths.asarPath).size;
-    const patchedAsarHash = sha256File(paths.asarPath);
-    const backupAsarSize = fs.existsSync(paths.backupPath) ? fs.statSync(paths.backupPath).size : null;
-    const backupAsarHash = fs.existsSync(paths.backupPath) ? sha256File(paths.backupPath) : null;
-    fs.writeFileSync(
-      paths.metaPath,
-      JSON.stringify(
-        {
-          appVersion: APP_VERSION,
-          schemaVersion: PATCH_SCHEMA_VERSION,
-          version: PATCH_SCHEMA_VERSION,
-          patchedAsarSize,
-          patchedAsarHash,
-          backupAsarSize,
-          backupAsarHash,
-          patchedAt: new Date().toISOString(),
-        },
-        null,
-        2
-      ),
-      'utf8'
-    );
+      const injectionCode = buildInjectionCode(fontEntries, normalizedConfig);
+      fs.writeFileSync(mainJsPath, `${content}\n${injectionCode}`, 'utf8');
+
+      onLog('📦 Repacking app.asar...');
+      await runAsarPack(paths.workDir, paths.tempAsarPath, stdio);
+
+      let meta = null;
+      if (fs.existsSync(paths.metaPath)) {
+        try { meta = JSON.parse(fs.readFileSync(paths.metaPath, 'utf8')); } catch (e) {}
+      }
+      const currentAsarSize = fs.statSync(paths.asarPath).size;
+      let asarUpdated = Boolean(meta && meta.patchedAsarSize && currentAsarSize !== Number(meta.patchedAsarSize));
+      if (!asarUpdated && meta && meta.patchedAsarHash) {
+        try { asarUpdated = sha256FileCached(paths.asarPath) !== meta.patchedAsarHash; } catch (e) {}
+      }
+
+      const backupExists = fs.existsSync(paths.backupPath);
+      const backupCheck = backupExists ? isValidUnpatchedAsarBackup(paths.backupPath) : null;
+      const backupIsUsable = Boolean(backupCheck && backupCheck.valid);
+      // Refresh the backup whenever the current app.asar is unpatched (including updated
+      // versions whose metadata is missing), so a stale older backup can never survive.
+      const shouldRefreshBackup = !backupExists || !backupIsUsable || !currentIsPatched || Boolean(asarUpdated);
+
+      if (shouldRefreshBackup) {
+        if (currentIsPatched) {
+          if (backupIsUsable) {
+            onLog('ℹ️ نسخهٔ فعلی app.asar از قبل پچ شده است؛ پشتیبان معتبر قبلی حفظ شد.');
+          } else {
+            onLog('⚠️ نسخهٔ فعلی app.asar از قبل پچ شده است؛ برای جلوگیری از ذخیرهٔ نسخهٔ پچ‌شده به‌جای پشتیبان، پشتیبان جدید ساخته نشد.');
+          }
+        } else {
+          if (backupExists) {
+            backupRollbackFile = `${paths.backupPath}.prev-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+            fs.copyFileSync(paths.backupPath, backupRollbackFile);
+          } else {
+            backupCreated = true;
+          }
+          const tmpBackup = `${paths.backupPath}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+          try {
+            fs.copyFileSync(paths.asarPath, tmpBackup);
+            replaceFileSafely(tmpBackup, paths.backupPath);
+          } catch (backupErr) {
+            try { fs.rmSync(tmpBackup, { force: true }); } catch (e) {}
+            throw backupErr;
+          }
+          onLog(`✅ Original file backed up: ${paths.backupPath}`);
+        }
+      } else {
+        onLog('ℹ️ Backup file already exists.');
+      }
+
+      stagedFontsDir = `${paths.targetFontsDir}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      const copiedCount = syncFontsToResources(stagedFontsDir, fontsDir);
+      onLog(`📁 Synced ${copiedCount} font files to Antigravity resources.`);
+
+      replaceFileSafely(paths.tempAsarPath, paths.asarPath);
+      asarReplaced = true;
+
+      if (fs.existsSync(paths.targetFontsDir)) {
+        const prevFontsDir = `${paths.targetFontsDir}.prev-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+        fs.renameSync(paths.targetFontsDir, prevFontsDir);
+        try {
+          fs.renameSync(stagedFontsDir, paths.targetFontsDir);
+          stagedFontsDir = null;
+          try { fs.rmSync(prevFontsDir, { recursive: true, force: true }); } catch (e) {}
+        } catch (swapErr) {
+          try {
+            if (fs.existsSync(prevFontsDir) && !fs.existsSync(paths.targetFontsDir)) {
+              fs.renameSync(prevFontsDir, paths.targetFontsDir);
+            }
+          } catch (rbErr) {}
+          throw swapErr;
+        }
+      } else {
+        fs.renameSync(stagedFontsDir, paths.targetFontsDir);
+        stagedFontsDir = null;
+      }
+
+      writeFileAtomically(paths.configPath, JSON.stringify(normalizedConfig, null, 2), 'utf8');
+
+      const patchedAsarSize = fs.statSync(paths.asarPath).size;
+      const patchedAsarHash = sha256File(paths.asarPath);
+      const backupAsarSize = fs.existsSync(paths.backupPath) ? fs.statSync(paths.backupPath).size : null;
+      const backupAsarHash = fs.existsSync(paths.backupPath) ? sha256File(paths.backupPath) : null;
+      writeFileAtomically(
+        paths.metaPath,
+        JSON.stringify(
+          {
+            appVersion: APP_VERSION,
+            patcherVersion: APP_VERSION,
+            schemaVersion: PATCH_SCHEMA_VERSION,
+            version: PATCH_SCHEMA_VERSION,
+            patchedAsarSize,
+            patchedAsarHash,
+            backupAsarSize,
+            backupAsarHash,
+            patchedAt: new Date().toISOString(),
+          },
+          null,
+          2
+        ),
+        'utf8'
+      );
+
+      if (backupRollbackFile) {
+        try { fs.rmSync(backupRollbackFile, { force: true }); } catch (e) {}
+        backupRollbackFile = null;
+      }
+    } catch (patchError) {
+      if (!asarReplaced) {
+        if (backupRollbackFile && fs.existsSync(backupRollbackFile)) {
+          try { replaceFileSafely(backupRollbackFile, paths.backupPath); } catch (e) {}
+        } else if (backupCreated) {
+          try { fs.rmSync(paths.backupPath, { force: true }); } catch (e) {}
+        }
+      }
+      throw patchError;
+    } finally {
+      if (backupRollbackFile) {
+        try { fs.rmSync(backupRollbackFile, { force: true }); } catch (e) {}
+      }
+      if (stagedFontsDir) {
+        try { fs.rmSync(stagedFontsDir, { recursive: true, force: true }); } catch (e) {}
+      }
+      fs.rmSync(paths.workDir, { recursive: true, force: true });
+      fs.rmSync(paths.tempAsarPath, { force: true });
+    }
+
+    return {
+      success: true,
+      appVersion: APP_VERSION,
+      schemaVersion: PATCH_SCHEMA_VERSION,
+      asarPath: paths.asarPath,
+      config: normalizedConfig,
+      fontsCount: fontEntries.length,
+    };
   } finally {
-    fs.rmSync(paths.workDir, { recursive: true, force: true });
-    fs.rmSync(paths.tempAsarPath, { force: true });
+    releaseLock();
   }
-
-  return {
-    success: true,
-    appVersion: APP_VERSION,
-    schemaVersion: PATCH_SCHEMA_VERSION,
-    asarPath: paths.asarPath,
-    config: normalizedConfig,
-    fontsCount: fontEntries.length,
-  };
 }
 
 /**
@@ -1520,36 +1960,66 @@ function restorePatch({ asarPath, onLog = () => {}, allowWhileRunning = false } 
   }
 
   const paths = getPaths(asarPath);
-  if (!fs.existsSync(paths.backupPath)) {
-    throw new Error('فایل پشتیبان (app.asar.backup) پیدا نشد.');
-  }
-
-  const status = getPatchStatus(paths.asarPath);
-  if (status.asarUpdated) {
-    throw new Error('نسخهٔ Antigravity به‌روزرسانی شده و فایل پشتیبان متعلق به نسخهٔ قبلی است؛ برای جلوگیری از بازگشت به نسخهٔ قدیمی، بازگردانی متوقف شد.');
-  }
-
-  const backupCheck = isValidUnpatchedAsarBackup(paths.backupPath);
-  if (!backupCheck.valid) {
-    if (backupCheck.reason === 'already_patched') {
-      throw new Error('فایل پشتیبان (app.asar.backup) خودِ نسخهٔ پچ‌شده است؛ برای جلوگیری از تداوم پچ یا خراب شدن فایل، بازگردانی متوقف شد.');
-    }
-    throw new Error('فایل پشتیبان (app.asar.backup) سالم نیست یا ساختار ASAR معتبری ندارد؛ بازگردانی متوقف شد.');
-  }
-
+  const releaseLock = acquireFileLock(`${paths.asarPath}.agylock`);
   try {
-    fs.copyFileSync(paths.backupPath, paths.tempAsarPath);
-    replaceFileSafely(paths.tempAsarPath, paths.asarPath);
-    fs.rmSync(paths.backupPath, { force: true });
-    fs.rmSync(paths.targetFontsDir, { recursive: true, force: true });
-    fs.rmSync(paths.metaPath, { force: true });
-    fs.rmSync(paths.inspectPath, { force: true });
-    onLog('✅ File-e app.asar ba movafaghiyat bazgardani shod.');
-  } finally {
-    fs.rmSync(paths.tempAsarPath, { force: true });
-  }
+    if (!fs.existsSync(paths.backupPath)) {
+      throw new Error('فایل پشتیبان (app.asar.backup) پیدا نشد.');
+    }
 
-  return { success: true, asarPath: paths.asarPath };
+    let meta = null;
+    if (fs.existsSync(paths.metaPath)) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(paths.metaPath, 'utf8'));
+        if (parsed && typeof parsed === 'object') meta = parsed;
+      } catch (e) {}
+    }
+
+    const currentAsarSize = fs.statSync(paths.asarPath).size;
+    let asarUpdated = Boolean(meta && meta.patchedAsarSize && currentAsarSize !== Number(meta.patchedAsarSize));
+    if (!asarUpdated && meta && meta.patchedAsarHash) {
+      try {
+        asarUpdated = sha256FileCached(paths.asarPath) !== meta.patchedAsarHash;
+      } catch (e) {}
+    }
+    if (asarUpdated) {
+      throw new Error('نسخهٔ Antigravity به‌روزرسانی شده و فایل پشتیبان متعلق به نسخهٔ قبلی است؛ برای جلوگیری از بازگشت به نسخهٔ قدیمی، بازگردانی متوقف شد.');
+    }
+    if (!isAsarPatched(paths.asarPath)) {
+      throw new Error('فایل فعلی app.asar نشانهٔ پچ فعال را ندارد؛ برای جلوگیری از بازگردانی نادرست یا بازگشت به نسخهٔ قدیمی، عملیات متوقف شد.');
+    }
+
+    const backupCheck = isValidUnpatchedAsarBackup(paths.backupPath);
+    if (!backupCheck.valid) {
+      if (backupCheck.reason === 'already_patched') {
+        throw new Error('فایل پشتیبان (app.asar.backup) خودِ نسخهٔ پچ‌شده است؛ برای جلوگیری از تداوم پچ یا خراب شدن فایل، بازگردانی متوقف شد.');
+      }
+      throw new Error('فایل پشتیبان (app.asar.backup) سالم نیست یا ساختار ASAR معتبری ندارد؛ بازگردانی متوقف شد.');
+    }
+
+    if (meta && typeof meta.backupAsarHash === 'string' && meta.backupAsarHash.trim()) {
+      const expectedBackupHash = meta.backupAsarHash.trim().toLowerCase();
+      const actualBackupHash = sha256FileCached(paths.backupPath).toLowerCase();
+      if (actualBackupHash !== expectedBackupHash) {
+        throw new Error('فایل پشتیبان با نسخهٔ ثبت‌شده در متادیتا تطبیق ندارد؛ بازگردانی متوقف شد.');
+      }
+    }
+
+    try {
+      fs.copyFileSync(paths.backupPath, paths.tempAsarPath);
+      replaceFileSafely(paths.tempAsarPath, paths.asarPath);
+      fs.rmSync(paths.backupPath, { force: true });
+      fs.rmSync(paths.targetFontsDir, { recursive: true, force: true });
+      fs.rmSync(paths.metaPath, { force: true });
+      fs.rmSync(paths.inspectPath, { force: true });
+      onLog('✅ app.asar restored successfully.');
+    } finally {
+      fs.rmSync(paths.tempAsarPath, { force: true });
+    }
+
+    return { success: true, asarPath: paths.asarPath };
+  } finally {
+    releaseLock();
+  }
 }
 
 function getRepositorySlug() {
@@ -1564,31 +2034,74 @@ function getRepositorySlug() {
   return 'RahmanTabeshan/Antigravity-Patcher';
 }
 
-function fetchHttpsJson(url, timeoutMs = 5000) {
-  return new Promise((resolve, reject) => {
-    const req = https.get(
-      url,
-      {
-        timeout: timeoutMs,
-        headers: {
-          'User-Agent': `antigravity-patcher/${APP_VERSION}`,
-          Accept: 'application/vnd.github+json',
-        },
-      },
-      (res) => {
-        const chunks = [];
-        res.on('data', chunk => chunks.push(chunk));
-        res.on('end', () => {
-          const text = Buffer.concat(chunks).toString('utf8');
-          let json = null;
-          try { json = text ? JSON.parse(text) : null; } catch (e) {}
-          resolve({ statusCode: res.statusCode || 0, json });
-        });
+function fetchHttpsJson(url, timeoutMs = 5000, options = {}) {
+  const httpGet = options.httpGet || https.get;
+  const maxRedirects = options.maxRedirects !== undefined ? options.maxRedirects : 3;
+
+  function requestUrl(targetUrl, remainingRedirects, visited) {
+    return new Promise((resolve, reject) => {
+      let parsedTarget;
+      try {
+        parsedTarget = new URL(targetUrl);
+      } catch (err) {
+        reject(err);
+        return;
       }
-    );
-    req.on('timeout', () => req.destroy(new Error('Request timed out')));
-    req.on('error', reject);
-  });
+      if (parsedTarget.protocol !== 'https:') {
+        reject(new Error(`Only HTTPS URLs are allowed: ${targetUrl}`));
+        return;
+      }
+      if (visited.has(parsedTarget.href)) {
+        reject(new Error('Redirect loop detected'));
+        return;
+      }
+      visited.add(parsedTarget.href);
+
+      const req = httpGet(
+        parsedTarget.href,
+        {
+          timeout: timeoutMs,
+          headers: {
+            'User-Agent': `antigravity-patcher/${APP_VERSION}`,
+            Accept: 'application/vnd.github+json',
+          },
+        },
+        (res) => {
+          const statusCode = res.statusCode || 0;
+          const location = res.headers && res.headers.location;
+          if ([301, 302, 303, 307, 308].includes(statusCode) && location) {
+            if (typeof res.resume === 'function') res.resume();
+            if (remainingRedirects <= 0) {
+              reject(new Error('Too many redirects'));
+              return;
+            }
+            let nextUrl;
+            try {
+              nextUrl = new URL(location, parsedTarget).href;
+            } catch (err) {
+              reject(new Error(`Invalid redirect URL: ${location}`));
+              return;
+            }
+            requestUrl(nextUrl, remainingRedirects - 1, visited).then(resolve, reject);
+            return;
+          }
+
+          const chunks = [];
+          res.on('data', chunk => chunks.push(chunk));
+          res.on('end', () => {
+            const text = Buffer.concat(chunks).toString('utf8');
+            let json = null;
+            try { json = text ? JSON.parse(text) : null; } catch (e) {}
+            resolve({ statusCode, json });
+          });
+        }
+      );
+      req.on('timeout', () => req.destroy(new Error('Request timed out')));
+      req.on('error', reject);
+    });
+  }
+
+  return requestUrl(url, maxRedirects, new Set());
 }
 
 /**
@@ -1678,11 +2191,20 @@ module.exports = {
   detectFamilyAndWeight,
   scanLocalFonts,
   getFontFamilies,
+  getFontFamiliesFromEntries,
   getFontWeightsByFamily,
+  getFontWeightsByFamilyFromEntries,
   checkAntigravityRunning,
+  resolveAsarCandidate,
   findAsarPath,
   getPaths,
   parseTasklistPids,
+  sha256File,
+  sha256FileCached,
+  isValidUnpatchedAsarBackup,
+  replaceFileSafely,
+  findNpxCliPath,
+  runAsarCommand,
   normalizeFontWeight,
   normalizeLineHeight,
   normalizeRtlMode,
@@ -1692,6 +2214,7 @@ module.exports = {
   buildFontFaceCSS,
   buildCssFromSpec,
   buildInjectionCode,
+  setupConversationDomFn,
   syncFontsToResources,
   getPatchStatus,
   getAsarBackendStatus,
@@ -1699,5 +2222,6 @@ module.exports = {
   applyPatch,
   restorePatch,
   getRepositorySlug,
+  fetchHttpsJson,
   checkToolUpdate,
 };

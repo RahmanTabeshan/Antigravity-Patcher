@@ -1,6 +1,6 @@
 {
   "name": "antigravity-patcher",
-  "version": "1.10.3",
+  "version": "2.0.0",
   "description": "Persian/Arabic typography manager and local Region fix GUI for Antigravity",
   "main": "font-core.js",
   "repository": {
@@ -22,10 +22,10 @@
     "test": "node --check font-core.js && node --check region-patcher.js && node --check font-patcher.js && node --check font-gui.js && node test/run-tests.js"
   },
   "engines": {
-    "node": ">=18.0.0"
+    "node": ">=22.12.0"
   },
   "dependencies": {
-    "@electron/asar": "^3.2.0"
+    "@electron/asar": "^4.3.4"
   },
   "license": "MIT"
 }

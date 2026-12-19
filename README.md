@@ -13,8 +13,8 @@
 </p>
 
 <p>
-  <img src="https://img.shields.io/badge/Version-v1.10.3-38bdf8?style=flat-square" alt="Version v1.10.3" />
-  <img src="https://img.shields.io/badge/Node.js-18+-22c55e?style=flat-square&logo=node.js&logoColor=white" alt="Node.js 18+" />
+  <img src="https://img.shields.io/badge/Version-v2.0.0-38bdf8?style=flat-square" alt="Version v2.0.0" />
+  <img src="https://img.shields.io/badge/Node.js-22.12+-22c55e?style=flat-square&logo=node.js&logoColor=white" alt="Node.js 22.12+" />
   <img src="https://img.shields.io/badge/Platform-Windows%20x64%20(Region)%20%C2%B7%20macOS%2FLinux%20(Fonts)-64748b?style=flat-square" alt="Platforms: Windows x64 (Region Fix) · macOS/Linux (Fonts)" />
   <img src="https://img.shields.io/badge/License-MIT-f59e0b?style=flat-square" alt="License MIT" />
 </p>
@@ -52,7 +52,7 @@
 </div>
 
 > [!NOTE]
-> <p dir="rtl" align="right"><strong>پیش‌نیاز اجباری:</strong> برای اجرای این ابزار باید <a href="https://nodejs.org/"><bdi dir="ltr">Node.js</bdi></a> (نسخه <bdi dir="ltr">18</bdi> یا بالاتر) روی سیستم شما نصب باشد.</p>
+> <p dir="rtl" align="right"><strong>پیش‌نیاز اجباری:</strong> برای اجرای این ابزار باید <a href="https://nodejs.org/"><bdi dir="ltr">Node.js</bdi></a> (نسخه <bdi dir="ltr">22.12</bdi> یا بالاتر) روی سیستم شما نصب باشد.</p>
 
 <div dir="rtl" align="right">
 
@@ -60,7 +60,7 @@
 
 *بدون نیاز به <code dir="ltr">npm install</code> یا اینترنت — همه پکیج‌های مورد نیاز از قبل آماده است.*
 
-1. <code dir="ltr">Node.js 18+</code> را روی ویندوز نصب کنید؛ Node همراه فایل‌های برنامه نیست.
+1. <code dir="ltr">Node.js 22.12+</code> را روی ویندوز نصب کنید؛ Node همراه فایل‌های برنامه نیست.
 2. فایل ZIP نسخهٔ جدید را از [بخش Releases](https://github.com/RahmanTabeshan/Antigravity-Patcher/releases/latest) دانلود و تمام محتویات آن را با هم استخراج کنید.
 3. فایل <code dir="ltr">Antigravity Patcher.exe</code> را از پوشهٔ استخراج‌شده اجرا کنید.
 4. از تب‌های «فونت و ظاهر» و «رفع خطای Region» برای انتخاب عملیات استفاده کنید. پیش از اعمال تغییرات، **Antigravity** را ببندید.
@@ -94,7 +94,7 @@ npm run gui
 
 ## 🔤 فونت‌های همراه و افزودن فونت دلخواه
 
-همه ۸ خانواده فونت موجود تحت لایسنس آزاد **SIL Open Font License 1.1** هستند:
+همه ۸ خانواده فونت موجود تحت لایسنس آزاد **SIL Open Font License 1.1** هستند و فایل لایسنس هر خانواده در مسیر <code dir="ltr">fonts/&lt;Family&gt;/OFL.txt</code> همراه بسته است (برای بخش‌های لاتین Sahel، Samim و Shabnam فایل <code dir="ltr">APACHE-2.0.txt</code> نیز قرار دارد):
 
 <table dir="rtl" width="100%">
   <thead>

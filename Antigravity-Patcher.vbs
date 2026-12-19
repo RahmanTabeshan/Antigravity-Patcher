@@ -17,18 +17,20 @@ olderFound = False
 nodePath = FindSupportedNode(olderFound)
 If nodePath = "" Then
     If olderFound Then
-        MsgBox "Installed Node.js is older than v18. Please install Node.js 18 or higher.", vbExclamation, "Antigravity Patcher"
+        MsgBox "Installed Node.js is older than v22.12. Please install Node.js 22.12 or higher.", vbExclamation, "Antigravity Patcher"
     Else
-        MsgBox "Node.js 18 or higher was not found on this system. Please install Node.js first.", vbExclamation, "Antigravity Patcher"
+        MsgBox "Node.js 22.12 or higher was not found on this system. Please install Node.js first.", vbExclamation, "Antigravity Patcher"
     End If
     WScript.Quit 1
 End If
 
-' Stop only node.exe processes running font-gui.js before starting a fresh server
-WshShell.Run "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -Command ""Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq 'node.exe' -and $_.CommandLine -like '*font-gui.js*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }""", 0, True
+' Stop only node.exe processes running this project's font-gui.js before starting a fresh server
+Dim psGuiPath
+psGuiPath = Replace(guiScript, "'", "''")
+WshShell.Run "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -Command ""$m='" & psGuiPath & "'; Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq 'node.exe' -and $_.CommandLine -and $_.CommandLine.IndexOf($m, [System.StringComparison]::OrdinalIgnoreCase) -ge 0 } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }""", 0, True
 
-' Launch GUI server hidden using the verified Node.js 18+ binary
-WshShell.Run """" & nodePath & """ ""font-gui.js""", 0, False
+' Launch GUI server hidden using the verified Node.js 22.12+ binary
+WshShell.Run """" & nodePath & """ """ & guiScript & """", 0, False
 
 Function FindSupportedNode(ByRef sawOlder)
     Dim candidates(), count, pathEnv, parts, i, cand, rc
@@ -51,7 +53,7 @@ Function FindSupportedNode(ByRef sawOlder)
     For i = 0 To count - 1
         cand = candidates(i)
         If fso.FileExists(cand) Then
-            rc = WshShell.Run("""" & cand & """ -e ""process.exit(parseInt(process.versions.node,10)>=18?0:2)""", 0, True)
+            rc = WshShell.Run("""" & cand & """ -e ""var p=process.versions.node.split('.').map(Number);process.exit((p[0]>22||(p[0]===22&&p[1]>=12))?0:2)""", 0, True)
             If rc = 0 Then
                 FindSupportedNode = cand
                 Exit Function

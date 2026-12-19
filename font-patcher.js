@@ -18,8 +18,10 @@ const {
   getFontWeightsByFamily,
   checkAntigravityRunning,
   findAsarPath,
+  getPaths,
   loadConfig,
   saveConfig,
+  syncFontsToResources,
   normalizeFontWeight,
   normalizeLineHeight,
   normalizeRtlMode,
@@ -96,7 +98,7 @@ function parseArgs(argv) {
     else if (arg.startsWith('--asar=')) result.asar = arg.slice('--asar='.length);
     else if (arg === '--asar' && i + 1 < argv.length) result.asar = argv[++i];
     else {
-      throw new Error(`Option-e namotabar: ${arg}`);
+      throw new Error(`Invalid option: ${arg}`);
     }
   }
 
@@ -119,7 +121,7 @@ Options:
   --rtl / --rtl=auto   Conversation direction: RTL, auto (bidirectional), or --no-rtl
   --input-rtl / --input-rtl=auto  Chat input composer direction: RTL, auto, or --no-input-rtl
   --asar=<path>     Custom path to Antigravity app.asar
-  --save-only       Update font-config.json only (without repacking app.asar)
+  --save-only       Update font-config.json only (without repacking app.asar); syncs fonts when patched
   --yes, -y         Auto-confirm installing @electron/asar locally if missing
   --use-npx         Run @electron/asar via npx without installing locally
   --restore         Restore original app.asar from app.asar.backup
@@ -165,35 +167,35 @@ async function main() {
     if (cliArgs.regionStatus) {
       const status = getRegionStatus(targetManager || cliArgs.regionPath);
       if (!status.found) {
-        console.error('❌ Khata: file-e language_server.exe peyda nashod.');
+        console.error('❌ Error: language_server.exe not found.');
         process.exit(1);
       }
       const running = checkManagerRunning(status.managerPath);
-      console.log(`🔍 Masir-e language_server.exe: ${status.managerPath}`);
-      console.log(`📦 Noskhe-ye Antigravity: ${status.version || 'Namoshakhas'}`);
-      console.log(`🧩 Vaziat-e Region: ${status.state} (${status.architecture || 'unknown'})`);
-      console.log(`💾 Poshtiban (.agybak): ${status.backupExists ? 'Mojood ast' : 'Nist'}`);
-      console.log(`⚙️  Vaziat-e ejra: ${running.running ? `Dar hal-e ejra (PID ${running.pids.join(', ')})` : 'Baste'}`);
+      console.log(`🔍 language_server.exe path: ${status.managerPath}`);
+      console.log(`📦 Antigravity version: ${status.version || 'Unknown'}`);
+      console.log(`🧩 Region status: ${status.state} (${status.architecture || 'unknown'})`);
+      console.log(`💾 Backup (.agybak): ${status.backupExists ? 'Present' : 'Missing'}`);
+      console.log(`⚙️  Process status: ${running.running ? `Running (PID ${running.pids.join(', ')})` : 'Stopped'}`);
       return;
     }
 
     if (!targetManager) {
-      console.error('❌ Khata: file-e language_server.exe peyda nashod.');
-      console.error('   Mitavanid masir ra ba --region-path="<path>" moshakhas konid.');
+      console.error('❌ Error: language_server.exe not found.');
+      console.error('   You can specify the path with --region-path="<path>".');
       process.exit(1);
     }
 
     if (cliArgs.regionPatch) {
       const res = applyRegionPatch(targetManager);
       console.log(res.alreadyPatched
-        ? `ℹ️ Region patch az ghabl faal ast: ${res.status.managerPath}`
-        : `✅ Region patch ba movafaghiyat emal shod: ${res.status.managerPath}`);
+        ? `ℹ️ Region patch is already active: ${res.status.managerPath}`
+        : `✅ Region patch applied successfully: ${res.status.managerPath}`);
       return;
     }
 
     if (cliArgs.regionRestore) {
       const res = restoreRegionPatch(targetManager);
-      console.log(`✅ language_server.exe ba movafaghiyat bazgardani shod: ${res.status.managerPath}`);
+      console.log(`✅ language_server.exe restored successfully: ${res.status.managerPath}`);
       return;
     }
   }
@@ -203,9 +205,9 @@ async function main() {
   const entries = scanLocalFonts(PROJECT_FONTS_DIR);
 
   if (cliArgs.list) {
-    console.log(`📁 Font-haye mojood dar ${PROJECT_FONTS_DIR}:`);
+    console.log(`📁 Available fonts in ${PROJECT_FONTS_DIR}:`);
     if (families.length === 0) {
-      console.log('   (Hich font-i peyda nashod)');
+      console.log('   (No fonts found)');
     } else {
       families.forEach(family => {
         const marker = family === 'Vazirmatn' ? '⭐' : '• ';
@@ -218,46 +220,46 @@ async function main() {
 
   const asarPath = findAsarPath(cliArgs.asar);
   if (!asarPath) {
-    console.error('❌ Khata: file-e app.asar peyda nashod.');
-    console.error('   Mitavanid masir ra ba --asar="<path>" moshakhas konid.');
+    console.error('❌ Error: app.asar not found.');
+    console.error('   You can specify the path with --asar="<path>".');
     process.exit(1);
   }
 
   if (cliArgs.status) {
     const status = getPatchStatus(asarPath, PROJECT_FONTS_DIR);
-    console.log(`📦 Noskhe-ye abzar: v${status.appVersion} (schema v${status.schemaVersion})`);
-    console.log(`🔍 Masir-e app.asar: ${status.asarPath}`);
-    console.log(`💾 Poshtiban (backup): ${status.hasBackup ? 'Mojood ast' : 'Nist'}`);
+    console.log(`📦 Tool version: v${status.appVersion} (schema v${status.schemaVersion})`);
+    console.log(`🔍 app.asar path: ${status.asarPath}`);
+    console.log(`💾 Backup: ${status.hasBackup ? 'Present' : 'Missing'}`);
     console.log(
-      `🧩 Vaziat-e patch: ${
+      `🧩 Patch status: ${
         status.patched
-          ? `Faal (app v${status.patchedAppVersion || status.appVersion}, schema v${status.patchVersion})`
+          ? `Active (tool v${status.patcherVersion || status.patchedAppVersion || status.appVersion}, schema v${status.patchVersion})`
           : status.asarUpdated
-            ? 'Antigravity update shode (niyaz be patch-e mojadad)'
+            ? 'Antigravity updated (re-patch required)'
             : status.legacyPatched
-              ? `Patch-e ghadimi (schema v${status.patchVersion || '?'} - niyaz be update)`
-              : 'Patch nashode'
+              ? `Outdated patch (schema v${status.patchVersion || '?'} - update required)`
+              : 'Not patched'
       }`
     );
-    const fmtRtl = (v) => (v === 'auto' ? 'Auto' : (v ? 'Faal' : 'Khamoosh'));
-    console.log(`🔤 Font-e kolle barname: ${status.config.uiFont} (weight ${status.config.uiFontWeight || 400})`);
-    console.log(`📏 Andaze-ye panjere goftogo: ${status.config.uiFontSize} (line-height ${status.config.chatLineHeight || 1.65})`);
-    console.log(`↔️ Rast-chin goftogo (RTL): ${fmtRtl(status.config.chatRtl)}`);
-    console.log(`⌨️  Rast-chin kadr-e chat (Input RTL): ${fmtRtl(status.config.chatInputRtl)}`);
-    console.log(`⚙️  Vaziat-e barname: ${status.antigravityRunning ? `Dar hal-e ejra (PID ${status.antigravityPids.join(', ')}) - baraye patch bebandid` : 'Baste (amade baraye patch)'}`);
-    console.log(`🧰 Pakij-e @electron/asar: ${status.asarPackageInstalled ? 'Nasb shode (mahalli)' : `Nasb nashode (${status.asarBackend})`}`);
+    const fmtRtl = (v) => (v === 'auto' ? 'Auto' : (v ? 'Enabled' : 'Disabled'));
+    console.log(`🔤 Global UI font: ${status.config.uiFont} (weight ${status.config.uiFontWeight || 400})`);
+    console.log(`📏 Conversation font size: ${status.config.uiFontSize} (line-height ${status.config.chatLineHeight || 1.65})`);
+    console.log(`↔️ Conversation direction (RTL): ${fmtRtl(status.config.chatRtl)}`);
+    console.log(`⌨️  Chat input direction (Input RTL): ${fmtRtl(status.config.chatInputRtl)}`);
+    console.log(`⚙️  Antigravity status: ${status.antigravityRunning ? `Running (PID ${status.antigravityPids.join(', ')}) - close it before patching` : 'Stopped (ready to patch)'}`);
+    console.log(`🧰 @electron/asar package: ${status.asarPackageInstalled ? 'Installed (local)' : `Not installed (${status.asarBackend})`}`);
     return;
   }
 
   if (cliArgs.restore) {
-    console.log(`🔍 Masir-e app.asar:\n   ${asarPath}\n`);
+    console.log(`🔍 app.asar path:\n   ${asarPath}\n`);
     restorePatch({ asarPath, onLog: console.log });
-    console.log('👉 Lotfan Antigravity ra dobare baz konid.');
+    console.log('👉 Please reopen Antigravity.');
     return;
   }
 
   if (entries.length === 0) {
-    console.error(`❌ Khata: Hich file font (.ttf/.otf) dar "${PROJECT_FONTS_DIR}" peyda nashod.`);
+    console.error(`❌ Error: No font files (.ttf/.otf) found in "${PROJECT_FONTS_DIR}".`);
     process.exit(1);
   }
 
@@ -267,8 +269,8 @@ async function main() {
   if (cliArgs.font !== null) {
     const matched = resolveMatchingFont(cliArgs.font, entries);
     if (!matched) {
-      console.error(`❌ Khata: Font "${cliArgs.font}" dar folder fonts peyda nashod.`);
-      console.error(`   Font-haye mojood: ${families.join(', ')}`);
+      console.error(`❌ Error: Font "${cliArgs.font}" was not found in the fonts folder.`);
+      console.error(`   Available fonts: ${families.join(', ')}`);
       process.exit(1);
     }
     targetFont = matched;
@@ -289,21 +291,26 @@ async function main() {
     { strict: true }
   );
 
-  const fmtRtl = (v) => (v === 'auto' ? 'Auto' : (v ? 'Faal' : 'Khamoosh'));
-  console.log(`🔍 Masir-e app.asar:\n   ${asarPath}\n`);
-  console.log(`🔤 Font-e kolle barname: ${nextConfig.uiFont} (weight ${nextConfig.uiFontWeight})`);
-  console.log(`📏 Andaze-ye panjere goftogo: ${nextConfig.uiFontSize} (line-height ${nextConfig.chatLineHeight})`);
-  console.log(`↔️ Rast-chin goftogo (RTL): ${fmtRtl(nextConfig.chatRtl)}`);
-  console.log(`⌨️  Rast-chin kadr-e chat (Input RTL): ${fmtRtl(nextConfig.chatInputRtl)}\n`);
+  const fmtRtl = (v) => (v === 'auto' ? 'Auto' : (v ? 'Enabled' : 'Disabled'));
+  console.log(`🔍 app.asar path:\n   ${asarPath}\n`);
+  console.log(`🔤 Global UI font: ${nextConfig.uiFont} (weight ${nextConfig.uiFontWeight})`);
+  console.log(`📏 Conversation font size: ${nextConfig.uiFontSize} (line-height ${nextConfig.chatLineHeight})`);
+  console.log(`↔️ Conversation direction (RTL): ${fmtRtl(nextConfig.chatRtl)}`);
+  console.log(`⌨️  Chat input direction (Input RTL): ${fmtRtl(nextConfig.chatInputRtl)}\n`);
 
   if (cliArgs.saveOnly) {
     const saved = saveConfig(asarPath, nextConfig);
-    console.log(`✅ Tanzimat dar font-config.json zakhire shod (${saved.uiFont}, ${saved.uiFontSize}).`);
+    console.log(`✅ Settings saved to font-config.json (${saved.uiFont}, ${saved.uiFontSize}).`);
     const status = getPatchStatus(asarPath, PROJECT_FONTS_DIR);
     if (!status.patched) {
-      console.log('ℹ️ Hoshdar: app.asar hanooz ba noskhe-ye jadid patch nashode ast. Baraye emal, bedoon-e --save-only ejra konid.');
+      console.log('ℹ️ Note: app.asar has not been patched with the latest schema yet. Run without --save-only to apply.');
+    } else if (status.antigravityRunning) {
+      console.log('⚠️ Antigravity is currently running; settings were saved, but font files were not overwritten.');
+      console.log('👉 Close Antigravity and run again to sync font files.');
     } else {
-      console.log('👉 Antigravity ra restart konid ta tanzimat-e jadid emal shavad.');
+      const copiedCount = syncFontsToResources(getPaths(asarPath).targetFontsDir, PROJECT_FONTS_DIR);
+      console.log(`📁 Synced ${copiedCount} font files to Antigravity resources.`);
+      console.log('👉 Restart Antigravity to apply the new settings.');
     }
     return;
   }
@@ -312,21 +319,21 @@ async function main() {
     const backend = getAsarBackendStatus();
     if (!backend.installed) {
       if (cliArgs.yes) {
-        console.log('📦 Dar hal-e nasb-e pakij-e @electron/asar ba npm...');
+        console.log('📦 Installing @electron/asar via npm...');
         await installAsarPackage({ stdio: 'inherit' });
       } else if (process.stdin.isTTY) {
         const answer = await new Promise((resolve) => {
           const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-          rl.question('❓ Pakij-e @electron/asar nasb nist. Ejaze midahid ba "npm install" nasb shavad? [Y/n]: ', (ans) => {
+          rl.question('❓ @electron/asar is not installed. Allow installing it with "npm install"? [Y/n]: ', (ans) => {
             rl.close();
             resolve(ans.trim().toLowerCase());
           });
         });
         if (answer === '' || answer === 'y' || answer === 'yes') {
-          console.log('📦 Dar hal-e nasb-e pakij-e @electron/asar ba npm...');
+          console.log('📦 Installing @electron/asar via npm...');
           await installAsarPackage({ stdio: 'inherit' });
         } else {
-          console.log('ℹ️ Nasb laghv shod. Baraye ejra bedoon-e nasb-e mahalli, ba --use-npx ejra konid ya "npm install" bezanid.');
+          console.log('ℹ️ Installation canceled. Run with --use-npx or run "npm install" to install locally.');
           process.exit(0);
         }
       }
@@ -341,11 +348,11 @@ async function main() {
     onLog: console.log,
   });
 
-  console.log('\n✅ Patch-e font ba movafaghiyat emal shod!');
-  console.log('👉 Lotfan Antigravity ra baz konid ta natije ra bebinid.');
+  console.log('\n✅ Font patch applied successfully!');
+  console.log('👉 Please open Antigravity to see the result.');
 }
 
 main().catch(err => {
-  console.error('❌ Khata:', err.message);
+  console.error('❌ Error:', err.message);
   process.exit(1);
 });
