@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Antigravity Patcher</title>
+  <style id="guiFontFaces"></style>
+  <link id="initialFontsCss" rel="stylesheet" href="/fonts.css">
+  <link rel="stylesheet" href="/css/base.css">
+  <link rel="stylesheet" href="/css/fonts.css">
+  <link rel="stylesheet" href="/css/region.css">
+</head>
+<body>
+  <div class="card">
+    <div class="top-bar">
+      <div class="title-wrap">
+        <h1>مدیریت Antigravity</h1>
+        <p>تنظیم فونت و ظاهر، همراه با ابزار رفع خطای Region برای Antigravity</p>
+      </div>
+      <div class="top-status">
+        <span id="asarBadge" class="badge badge-warn">در حال بررسی...</span>
+        <span id="patchBadge" class="badge badge-warn">...</span>
+        <span id="updateBadge" class="badge badge-neutral">آپدیت: بررسی‌نشده</span>
+        <button type="button" id="btnCheckUpdate" class="link-btn" onclick="checkAppUpdate()">بررسی آپدیت</button>
+        <span id="appVersionPill" class="ver-pill latin-num" lang="en">v—</span>
+      </div>
+    </div>
+
+    <nav class="page-tabs" aria-label="بخش‌های برنامه">
+      <button type="button" class="page-tab active" id="fontTab" onclick="switchPage('fonts')">فونت و ظاهر</button>
+      <button type="button" class="page-tab" id="regionTab" onclick="switchPage('region')">رفع خطای Region</button>
+    </nav>
+
+    <section id="fontsPage" class="page-view">
+      <div class="status-panel">
+        <div class="status-top">
+          <div id="asarPathText" class="asar-path"></div>
+          <div class="inline-actions">
+            <button type="button" class="link-btn" onclick="refreshStatus()">بررسی</button>
+            <button type="button" class="link-btn" onclick="togglePathEditor()">تغییر مسیر</button>
+          </div>
+        </div>
+        <div class="status-hint">⚠️ توجه: پس از هر بار آپدیت برنامه اصلی Antigravity، باید دوباره پچ را اجرا کنید.</div>
+        <div id="pkgMissingBar" class="pkg-missing-bar">
+          <span>📦 پکیج <code>@electron/asar</code> روی پوشه نصب نیست (نیازمند Node.js است). با اجازه شما همین الان نصب می‌شود.</span>
+          <button type="button" class="link-btn" onclick="askConfirm('install')">نصب پکیج</button>
+        </div>
+        <div id="asarOverrideBox" class="asar-override">
+          <input type="text" id="customAsarInput" placeholder="مسیر app.asar یا پوشه نصب Antigravity...">
+          <button type="button" class="btn-secondary" onclick="setCustomAsar()">ثبت</button>
+        </div>
+      </div>
+
+      <div class="main-grid">
+        <div class="col-controls">
+          <div class="section-head">
+            <span class="section-title">انتخاب فونت</span>
+            <div class="inline-actions">
+              <span id="fontCount" class="section-meta"></span>
+              <button type="button" class="link-btn" onclick="refreshStatus(true)">به‌روزرسانی</button>
+              <button type="button" class="link-btn" onclick="openFontsFolder()">پوشه فونت</button>
+            </div>
+          </div>
+          <input type="text" id="fontSearch" class="font-search" placeholder="جستجوی نام فونت...">
+          <div id="fontGrid" class="font-grid"></div>
+
+          <div class="section-head section-head-spaced">
+            <span class="section-title">اندازه فونت گفتگو</span>
+            <span id="sizeLabel" class="section-meta latin-num" lang="en">15px</span>
+          </div>
+          <div class="size-control">
+            <div class="size-row">
+              <input type="range" id="sizeSlider" class="size-slider" min="8" max="72" step="1" value="15">
+              <div class="stepper">
+                <button type="button" id="btnMinus" onclick="stepSize(-1)" aria-label="کاهش اندازه">-</button>
+                <input type="number" id="fontSize" lang="en" dir="ltr" inputmode="numeric" min="8" max="72" value="15">
+                <button type="button" id="btnPlus" onclick="stepSize(1)" aria-label="افزایش اندازه">+</button>
+              </div>
+            </div>
+            <div class="presets">
+              <span class="preset-label">اندازه سریع:</span>
+              <button type="button" class="preset-chip latin-num" lang="en" data-size="13" onclick="setFontSize(13)">13px</button>
+              <button type="button" class="preset-chip latin-num" lang="en" data-size="14" onclick="setFontSize(14)">14px</button>
+              <button type="button" class="preset-chip latin-num" lang="en" data-size="15" onclick="setFontSize(15)">15px</button>
+              <button type="button" class="preset-chip latin-num" lang="en" data-size="16" onclick="setFontSize(16)">16px</button>
+              <button type="button" class="preset-chip latin-num" lang="en" data-size="18" onclick="setFontSize(18)">18px</button>
+            </div>
+            <div class="line-height-row">
+              <span class="preset-label">فاصله خط:</span>
+              <div class="chip-group">
+                <button type="button" class="preset-chip lh-chip" data-lh="1.4" onclick="setLineHeight(1.4)">فشرده <span class="latin-num" lang="en">1.4</span></button>
+                <button type="button" class="preset-chip lh-chip" data-lh="1.65" onclick="setLineHeight(1.65)">متعادل <span class="latin-num" lang="en">1.65</span></button>
+                <button type="button" class="preset-chip lh-chip" data-lh="1.8" onclick="setLineHeight(1.8)">خوانا <span class="latin-num" lang="en">1.8</span></button>
+                <button type="button" class="preset-chip lh-chip" data-lh="2" onclick="setLineHeight(2)">باز <span class="latin-num" lang="en">2.0</span></button>
+              </div>
+            </div>
+          </div>
+
+          <div class="rtl-grid">
+            <div class="toggle-card" id="chatRtlGroup">
+              <div class="toggle-info">
+                <span class="section-title">جهت گفتگو</span>
+                <span class="toggle-sub">متن مکالمه و پاسخ‌ها</span>
+              </div>
+              <div class="dir-seg">
+                <button type="button" class="dir-btn" data-conv-dir="false" onclick="setChatRtlMode(false)">پیش‌فرض</button>
+                <button type="button" class="dir-btn" data-conv-dir="auto" onclick="setChatRtlMode('auto')">خودکار</button>
+                <button type="button" class="dir-btn latin-num" lang="en" data-conv-dir="true" onclick="setChatRtlMode(true)">RTL</button>
+              </div>
+            </div>
+
+            <div class="toggle-card" id="chatInputRtlGroup">
+              <div class="toggle-info">
+                <span class="section-title">جهت کادر چت</span>
+                <span class="toggle-sub">کادر تایپ پیام کاربر</span>
+              </div>
+              <div class="dir-seg">
+                <button type="button" class="dir-btn" data-input-dir="false" onclick="setInputRtlMode(false)">پیش‌فرض</button>
+                <button type="button" class="dir-btn" data-input-dir="auto" onclick="setInputRtlMode('auto')">خودکار</button>
+                <button type="button" class="dir-btn latin-num" lang="en" data-input-dir="true" onclick="setInputRtlMode(true)">RTL</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="col-preview">
+          <div class="preview-chat">
+            <div class="preview-head">
+              <span class="preview-title">پیش‌نمایش گفتگو</span>
+              <div class="preview-head-right">
+                <span id="previewMeta" class="latin-num" lang="en">Vazirmatn · 400 · 15px · 1.65</span>
+                <button type="button" class="link-btn" onclick="resetToDefaults()">پیش‌فرض</button>
+              </div>
+            </div>
+            <div class="weight-bar">
+              <span class="weight-label">وزن:</span>
+              <div id="weightOptions" class="weight-options"></div>
+            </div>
+            <div id="previewUser" class="preview-user">سلام! لطفاً وضعیت فایل پیکربندی رو بررسی کن.</div>
+            <div id="previewModel" class="preview-model">
+              پاسخ مدل: فونت انتخاب‌شده روی متن فارسی و اعداد 1234567890 اعمال می‌شود و کدهایی مثل <code>font-config.json</code> با فونت کد خوانا می‌مانند.
+            </div>
+            <div id="previewInput" class="preview-input">کادر چت: تایپ پیام جدید برای دستیار...</div>
+          </div>
+
+          <div id="dirtyBar" class="dirty-bar">تغییرات ذخیره نشده‌اند.</div>
+
+          <div id="confirmBar" class="confirm-bar">
+            <div id="confirmText"></div>
+            <div class="confirm-actions">
+              <button type="button" id="confirmYes" class="btn-primary" onclick="runConfirmedAction()">تأیید و ادامه</button>
+              <button type="button" class="btn-secondary" onclick="cancelConfirm()">انصراف</button>
+            </div>
+          </div>
+
+          <div class="actions">
+            <button type="button" id="btnPrimary" class="btn-primary" onclick="handlePrimaryAction()">اعمال و ذخیره</button>
+            <button type="button" id="btnSecondary" class="btn-secondary" onclick="handleSecondaryAction()">به‌روزرسانی پچ</button>
+            <button type="button" id="btnRestore" class="btn-restore" onclick="askConfirm('restore')" disabled>بازگردانی نسخه اصلی (Restore)</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="regionPage" class="page-view hidden">
+      <div class="region-layout">
+        <div class="region-card">
+          <div class="region-card-head">
+            <div>
+              <div class="region-title">رفع خطای Region در Antigravity</div>
+              <div class="region-subtitle">وضعیت برنامه را بررسی کنید و در صورت نیاز تغییر را اعمال یا بازگردانی کنید.</div>
+            </div>
+            <span id="regionBadge" class="badge badge-warn">در حال بررسی</span>
+          </div>
+          <div class="region-actions">
+            <button type="button" class="link-btn" onclick="refreshRegionStatus(true, true)">شناسایی خودکار</button>
+            <button type="button" class="link-btn" onclick="toggleRegionPathEditor()">تغییر مسیر</button>
+          </div>
+          <div id="regionPathOverrideBox" class="asar-override region-override-spaced">
+            <input type="text" id="customRegionInput" placeholder="مسیر پوشه Antigravity یا فایل language_server.exe...">
+            <button type="button" class="btn-secondary" onclick="setCustomRegionPath()">ثبت</button>
+          </div>
+          <div class="region-state-row">
+            <span id="regionStateText" class="section-meta">در حال بررسی Antigravity…</span>
+          </div>
+        </div>
+
+        <div class="region-warning">
+          پیش از اعمال یا بازگردانی تغییر، Antigravity را ببندید. این ابزار فقط تنظیمات محلی را تغییر می‌دهد و دسترسی حساب شما را تغییر نمی‌دهد.
+        </div>
+
+        <div id="regionConfirmBar" class="confirm-bar">
+          <div id="regionConfirmText"></div>
+          <div class="confirm-actions">
+            <button type="button" id="regionConfirmYes" class="btn-primary" onclick="runRegionConfirm()">تأیید و ادامه</button>
+            <button type="button" class="btn-secondary" onclick="cancelRegionConfirm()">انصراف</button>
+          </div>
+        </div>
+
+        <div class="region-actions">
+          <button type="button" id="regionApplyButton" class="btn-primary btn-region-primary" onclick="confirmRegionAction('patch')" disabled>اعمال پچ Region</button>
+          <button type="button" id="regionRestoreButton" class="btn-region-restore" onclick="confirmRegionAction('restore')" disabled>بازگردانی نسخهٔ اصلی</button>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <div id="toast" class="toast">
+    <span id="toastText"></span>
+    <button type="button" class="toast-close" onclick="hideToast()" aria-label="بستن">×</button>
+  </div>
+
+  <script src="/js/state.js"></script>
+  <script src="/js/preview.js"></script>
+  <script src="/js/fonts.js"></script>
+  <script src="/js/region.js"></script>
+  <script src="/js/app.js"></script>
+</body>
+</html>

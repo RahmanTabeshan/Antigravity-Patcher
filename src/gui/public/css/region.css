@@ -1,0 +1,40 @@
+.region-override-spaced { margin-top: 10px; }
+
+.region-layout { display: grid; gap: 13px; }
+.region-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 16px;
+}
+.region-card-head, .region-state-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.region-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.region-card-head { margin-bottom: 12px; }
+.region-title { font-size: 14px; font-weight: 700; }
+.region-subtitle { margin-top: 3px; font-size: 11px; color: var(--muted); line-height: 1.7; }
+.region-actions button { width: auto; margin: 0; padding: 9px 15px; }
+.region-state-row { justify-content: flex-start; margin-top: 12px; }
+.region-warning {
+  padding: 11px 13px;
+  border: 1px solid rgba(245, 158, 11, 0.28);
+  border-radius: 9px;
+  background: var(--warn-bg);
+  color: var(--warn-fg);
+  font-size: 11px;
+  line-height: 1.8;
+}
+.region-actions .btn-region-primary { background: var(--accent-strong); color: #fff; }
+.region-actions .btn-region-restore { border: 1px solid rgba(239, 68, 68, 0.35); color: var(--err-fg); background: rgba(239, 68, 68, 0.08); }
+.region-actions button:disabled { opacity: 0.48; cursor: not-allowed; }

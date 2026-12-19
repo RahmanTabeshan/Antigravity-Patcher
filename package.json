@@ -2,24 +2,24 @@
   "name": "antigravity-patcher",
   "version": "1.11.0",
   "description": "Persian/Arabic typography manager and local Region fix GUI for Antigravity",
-  "main": "font-core.js",
+  "main": "src/core/index.js",
   "repository": {
     "type": "git",
     "url": "https://github.com/RahmanTabeshan/Antigravity-Patcher.git"
   },
   "homepage": "https://github.com/RahmanTabeshan/Antigravity-Patcher#readme",
   "bin": {
-    "antigravity-patcher": "./font-patcher.js"
+    "antigravity-patcher": "./src/cli/index.js"
   },
   "scripts": {
-    "gui": "node font-gui.js",
-    "patch": "node font-patcher.js",
-    "restore": "node font-patcher.js --restore",
-    "status": "node font-patcher.js --status",
-    "fonts": "node font-patcher.js --list",
-    "version:check": "node font-patcher.js --version",
+    "gui": "node src/gui/server.js",
+    "patch": "node src/cli/index.js",
+    "restore": "node src/cli/index.js --restore",
+    "status": "node src/cli/index.js --status",
+    "fonts": "node src/cli/index.js --list",
+    "version:check": "node src/cli/index.js --version",
     "build:portable": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-portable.ps1",
-    "test": "node --check font-core.js && node --check region-patcher.js && node --check font-patcher.js && node --check font-gui.js && node test/run-tests.js"
+    "test": "node scripts/run-tests.js"
   },
   "engines": {
     "node": ">=22.12.0"

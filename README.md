@@ -19,10 +19,6 @@
   <img src="https://img.shields.io/badge/License-MIT-f59e0b?style=flat-square" alt="License MIT" />
 </p>
 
-<br />
-
-<img src="docs/gui-preview.png" alt="نمای رابط کاربری Antigravity Patcher" width="880" />
-
 </div>
 
 ---
@@ -76,7 +72,7 @@
 ```bash
 git clone https://github.com/RahmanTabeshan/Antigravity-Patcher.git
 cd Antigravity-Patcher
-npm install
+npm install   # اختیاری (اگر نصب نباشد برنامه پیش از پچ اجازه می‌گیرد)
 npm run gui
 ```
 
@@ -85,6 +81,41 @@ npm run gui
 <div dir="rtl" align="right">
 
 <p dir="rtl" align="right">💡 اگر فایل اجرایی را اجرا نمی‌کنید، در ویندوز می‌توانید فایل <code dir="ltr">Antigravity-Patcher.vbs</code> را باز کنید.</p>
+
+</div>
+
+---
+
+<div dir="rtl" align="right">
+
+## 📖 راهنمای استفاده از رابط گرافیکی (GUI)
+
+### ۱. تب «فونت و ظاهر» (پچ فونت)
+
+<p align="center">
+  <img src="docs/gui-preview.png" alt="راهنمای تب فونت و ظاهر در Antigravity Patcher" width="840" />
+</p>
+
+1. پیش از اعمال پچ یا بازگردانی، برنامه **Antigravity** را به‌طور کامل ببندید (نشانگر بالای پنجره باید «Antigravity بسته» را نشان دهد).
+2. در صورت پیدا نشدن خودکار مسیر، روی **«تغییر مسیر»** بزنید و مسیر پوشه نصب یا فایل <code dir="ltr">app.asar</code> را ثبت کنید.
+3. از بخش **«انتخاب فونت»** خانواده فونت مورد نظر را انتخاب کنید (در صورت نیاز از نوار جستجو یا دکمه **«پوشه فونت»** و **«به‌روزرسانی»** استفاده کنید).
+4. **وزن**، **اندازه فونت گفتگو** (<code dir="ltr">8px</code> تا <code dir="ltr">72px</code>)، **فاصله خط** (<code dir="ltr">1.2</code> تا <code dir="ltr">2.4</code>) و **جهت گفتگو / کادر چت** (`پیش‌فرض`، `خودکار` یا <code dir="ltr">RTL</code>) را تنظیم کنید و نتیجه را در **«پیش‌نمایش گفتگو»** ببینید.
+5. اگر برنامه هنوز پچ نشده باشد، روی **«اعمال پچ و ذخیره»** بزنید و تأیید کنید. پس از فعال شدن پچ، برای تغییر تنظیمات از **«ذخیره تنظیمات»** و بعد از آپدیت **Antigravity** از **«به‌روزرسانی پچ»** استفاده کنید.
+6. برای بازگشت به حالت اولیه، روی **«بازگردانی نسخه اصلی (Restore)»** بزنید و تأیید کنید.
+
+### ۲. تب «رفع خطای Region» (ویندوز x64)
+
+<p align="center">
+  <img src="docs/gui-region-preview.png" alt="راهنمای تب رفع خطای Region در Antigravity Patcher" width="840" />
+</p>
+
+1. تب **«رفع خطای Region»** را از بالای پنجره انتخاب کنید و مطمئن شوید **Antigravity** و پروسس‌های آن کاملاً بسته هستند.
+2. وضعیت شناسایی برنامه به‌صورت خودکار نمایش داده می‌شود. اگر مسیر دیگری مد نظر است، از دکمه **«تغییر مسیر»** برای انتخاب پوشه نصب یا فایل <code dir="ltr">language_server.exe</code> استفاده کنید؛ دکمه **«شناسایی خودکار»** هم دوباره سیستم را بررسی می‌کند.
+3. وقتی نشانگر **«آمادهٔ پچ»** نمایش داده شد، روی **«اعمال پچ Region»** بزنید و در کادر تأیید ادامه دهید. پس از پایان، **Antigravity** را دوباره باز کنید.
+4. در صورت نیاز به بازگشت به حالت قبل، با بسته بودن برنامه روی **«بازگردانی نسخهٔ اصلی»** بزنید تا فایل پشتیبان قبلی بازیابی شود.
+
+> [!NOTE]
+> <p dir="rtl" align="right">دکمه <strong>«بررسی آپدیت»</strong> در نوار بالا آخرین نسخه ابزار را بررسی می‌کند. این تب فقط در <strong>ویندوز x64</strong> فعال است و با هر بار آپدیت خود <strong>Antigravity</strong> ممکن است نیاز به بررسی مجدد داشته باشد.</p>
 
 </div>
 
@@ -165,20 +196,20 @@ npm run gui
 
 ```bash
 # List available fonts & weights
-node font-patcher.js --list
+node src/cli/index.js --list
 
 # Check patch status & whether Antigravity is running
-node font-patcher.js --status
+node src/cli/index.js --status
 
 # Apply font, weight, size, line-height & auto direction
-node font-patcher.js --font=Vazirmatn --weight=500 --size=15 --line-height=1.65 --rtl=auto --input-rtl=auto
+node src/cli/index.js --font=Vazirmatn --weight=500 --size=15 --line-height=1.65 --rtl=auto --input-rtl=auto
 
 # Restore original Antigravity state
-node font-patcher.js --restore
+node src/cli/index.js --restore
 
 # Show version & full CLI help
-node font-patcher.js --version
-node font-patcher.js --help
+node src/cli/index.js --version
+node src/cli/index.js --help
 ```
 
 </div>

@@ -6,6 +6,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+### Changed
+- Reorganized the repository into `src/core/`, `src/cli/`, and `src/gui/` (separating `public/index.html`, `public/styles.css`, and `public/js/*.js`).
+- Extracted shared atomic file helpers (`src/core/fs-utils.js`) and reused `resolveResourcesDir()` from `src/core/region-patcher.js` across `src/gui/http-helpers.js`.
+- Switched `npm test` to `scripts/run-tests.js` so syntax checks pass cleanly and `npm run build:portable` does not abort when gitignored `test/run-tests.js` is absent on fresh clones.
+- Split GUI stylesheet into `src/gui/public/css/base.css`, `fonts.css`, and `region.css`, and cached the rendered `index.html` at server startup.
+- Updated `scripts/build-portable.ps1` to create ZIP entries with POSIX forward-slash (`/`) separators instead of PowerShell `Compress-Archive` backslashes.
+- Added step-by-step **Fonts & Appearance** and **Region Fix** GUI guides with screenshots of both tabs (`docs/gui-preview.png` and `docs/gui-region-preview.png`) in `README.md` and `README.en.md`.
+- Updated `Antigravity-Patcher.vbs`, `scripts/AntigravityLauncher.cs` (recompiled `Antigravity Patcher.exe`), `scripts/build-portable.ps1`, `package.json`, `README.md`, and `README.en.md` for the new `src/` layout.
+- Added `test/`, `tests/`, `coverage/`, temp/lock/backup, and editor files to `.gitignore` and untracked `test/run-tests.js` from Git while keeping it locally.
+
+### Fixed
+- Fixed template-literal double-escaping in `escapeCssFontName()` that previously caused a client `<script>` syntax error and disabled all GUI buttons.
+- Added `isBusy` concurrency guard to `POST /api/save`, cross-process `acquireFileLock()` to CLI `--save-only`, and atomic temp-write + rename to `saveConfig()`.
+- Fixed `sanitizeRuntimeRtl()` to return `fallback` instead of `Boolean(val)` for invalid non-boolean/non-string values.
+- Made `findNpmCliPath()` scan `PATH` (sharing `findCliScriptPath()` with `findNpxCliPath()`) and avoided Windows `shell: true` with an args array (`DEP0190`) in `installAsarPackage()`.
+- Removed duplicate `@font-face` stylesheets after dynamic refresh (`#initialFontsCss`), injected `APP_VERSION` directly into served `index.html`, and switched `readJsonBody()` to `Buffer.concat()` for safe multi-byte UTF-8 handling.
+- Removed unused `normalizeWindowsPath()` and capped `VERSION_CACHE` at 64 entries in `src/core/region-patcher.js`.
+- Refreshed `docs/gui-preview.png` for `v1.11.0`.
 
 ## [1.11.0] - 2026-12-19
 ### Added

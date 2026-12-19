@@ -77,10 +77,6 @@ if (-not $launcherVersion.StartsWith("$version.")) {
 }
 
 $requiredFiles = @(
-    'font-core.js',
-    'font-gui.js',
-    'font-patcher.js',
-    'region-patcher.js',
     'Antigravity Patcher.exe',
     'Antigravity-Patcher.vbs',
     'package.json',
@@ -95,6 +91,24 @@ foreach ($file in $requiredFiles) {
     $fullPath = Join-Path $projectRoot $file
     if (-not (Test-Path -LiteralPath $fullPath -PathType Leaf)) {
         throw "Required file is missing: $file"
+    }
+}
+
+$srcDir = Join-Path $projectRoot 'src'
+$requiredSrcFiles = @(
+    'core\index.js',
+    'core\region-patcher.js',
+    'cli\index.js',
+    'gui\server.js',
+    'gui\public\index.html',
+    'gui\public\css\base.css',
+    'gui\public\css\fonts.css',
+    'gui\public\css\region.css'
+)
+foreach ($rel in $requiredSrcFiles) {
+    $fullPath = Join-Path $srcDir $rel
+    if (-not (Test-Path -LiteralPath $fullPath -PathType Leaf)) {
+        throw "Required source file is missing: src\$rel"
     }
 }
 
@@ -141,6 +155,7 @@ foreach ($file in $requiredFiles) {
     Copy-Item -LiteralPath (Join-Path $projectRoot $file) -Destination (Join-Path $stageDir $file) -Force
 }
 
+Copy-Item -LiteralPath $srcDir -Destination (Join-Path $stageDir 'src') -Recurse -Force
 Copy-Item -LiteralPath $fontsDir -Destination (Join-Path $stageDir 'fonts') -Recurse -Force
 Copy-Item -LiteralPath (Join-Path $projectRoot 'node_modules') -Destination (Join-Path $stageDir 'node_modules') -Recurse -Force
 
@@ -150,7 +165,19 @@ if (Test-Path -LiteralPath $docsDir -PathType Container) {
 }
 
 New-Item -ItemType Directory -Path $OutputDir -Force | Out-Null
-Compress-Archive -Path (Join-Path $stageDir '*') -DestinationPath $zipPath -CompressionLevel Optimal -Force
+Add-Type -AssemblyName System.IO.Compression
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$zip = [System.IO.Compression.ZipFile]::Open($zipPath, [System.IO.Compression.ZipArchiveMode]::Create)
+try {
+    $stagePrefix = (Resolve-Path -LiteralPath $stageDir).Path.TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
+    Get-ChildItem -LiteralPath $stageDir -Recurse -File | ForEach-Object {
+        $rel = $_.FullName.Substring($stagePrefix.Length).Replace('\', '/')
+        [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $_.FullName, $rel, [System.IO.Compression.CompressionLevel]::Optimal) | Out-Null
+    }
+}
+finally {
+    $zip.Dispose()
+}
 
 $hash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
 $shaLine = "$hash  $stageName.zip"

@@ -20,7 +20,7 @@ internal static class AntigravityLauncher
     private static void Main()
     {
         string folder = AppDomain.CurrentDomain.BaseDirectory;
-        string gui = Path.Combine(folder, "font-gui.js");
+        string gui = Path.Combine(folder, "src", "gui", "server.js");
         if (!File.Exists(gui))
         {
             MessageBox.Show(
@@ -170,7 +170,7 @@ internal static class AntigravityLauncher
     {
         try
         {
-            string expectedGui = Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "font-gui.js"));
+            string expectedGui = Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "src", "gui", "server.js"));
             using (var searcher = new ManagementObjectSearcher("SELECT ProcessId, CommandLine FROM Win32_Process WHERE Name = 'node.exe'"))
             using (ManagementObjectCollection results = searcher.Get())
             {

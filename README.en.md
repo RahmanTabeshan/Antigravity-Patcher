@@ -19,10 +19,6 @@
   <img src="https://img.shields.io/badge/License-MIT-f59e0b?style=flat-square" alt="License MIT" />
 </p>
 
-<br />
-
-<img src="docs/gui-preview.png" alt="Antigravity Patcher GUI Preview" width="880" />
-
 </div>
 
 ---
@@ -62,11 +58,42 @@
 ```bash
 git clone https://github.com/RahmanTabeshan/Antigravity-Patcher.git
 cd Antigravity-Patcher
-npm install   # optional
+npm install   # optional (the tool asks before installing if missing)
 npm run gui
 ```
 
 > On Windows, you can also launch `Antigravity-Patcher.vbs` directly.
+
+---
+
+## 📖 GUI Usage Guides
+
+### 1. Fonts & Appearance Tab (Font Patch)
+
+<p align="center">
+  <img src="docs/gui-preview.png" alt="Fonts and Appearance tab in Antigravity Patcher" width="840" />
+</p>
+
+1. Fully close **Antigravity** before patching or restoring (the status badge at the top should show **Closed** / `Antigravity بسته`).
+2. If your installation was not auto-detected, click **Change Path (`تغییر مسیر`)** and enter the install folder or `app.asar` path.
+3. Pick a font family from **Font Selection (`انتخاب فونت`)**. You can search fonts, open the bundled folder with **Fonts Folder (`پوشه فونت`)**, and reload added files with **Update (`به‌روزرسانی`)**.
+4. Adjust **weight**, **conversation font size** (`8px`–`72px`), **line height** (`1.2`–`2.4`), and independent **conversation / chat input direction** (`Default`, `Auto`, or `RTL`) while checking the **Live Conversation Preview**.
+5. Click **Apply & Save (`اعمال پچ و ذخیره`)** and confirm to apply the patch. Once active, use **Save Settings (`ذخیره تنظیمات`)** to change preferences, or **Update Patch (`به‌روزرسانی پچ`)** after an **Antigravity** update.
+6. To revert all font changes, click **Restore Original (`بازگردانی نسخه اصلی`)** and confirm.
+
+### 2. Region Fix Tab (Windows x64)
+
+<p align="center">
+  <img src="docs/gui-region-preview.png" alt="Region Fix tab in Antigravity Patcher" width="840" />
+</p>
+
+1. Switch to the **Region Fix (`رفع خطای Region`)** tab and ensure **Antigravity** and its background processes are completely closed.
+2. Detection runs automatically. Use **Auto-Detect (`شناسایی خودکار`)** to re-scan, or **Change Path (`تغییر مسیر`)** to point to a custom Antigravity folder or `language_server.exe`.
+3. When the badge shows **Ready (`آمادهٔ پچ`)**, click **Apply Region Patch (`اعمال پچ Region`)** and confirm in the inline bar. Reopen **Antigravity** once completed.
+4. To revert the change later, close **Antigravity** and click **Restore Original (`بازگردانی نسخهٔ اصلی`)** to restore from the backup.
+
+> [!NOTE]
+> Use **Check Update (`بررسی آپدیت`)** in the header to check for newer releases. This tab targets **Windows x64** only and may need to be re-checked after updating **Antigravity**.
 
 ---
 
@@ -96,20 +123,20 @@ All 8 bundled font families are free and open-source under the **SIL Open Font L
 
 ```bash
 # List bundled fonts and available weights
-node font-patcher.js --list
+node src/cli/index.js --list
 
 # Inspect patch status and running Antigravity process
-node font-patcher.js --status
+node src/cli/index.js --status
 
 # Apply font, weight, size, line-height, and auto bidirectional layout
-node font-patcher.js --font=Vazirmatn --weight=500 --size=15 --line-height=1.65 --rtl=auto --input-rtl=auto
+node src/cli/index.js --font=Vazirmatn --weight=500 --size=15 --line-height=1.65 --rtl=auto --input-rtl=auto
 
 # Restore original Antigravity state
-node font-patcher.js --restore
+node src/cli/index.js --restore
 
 # Show version & full CLI help
-node font-patcher.js --version
-node font-patcher.js --help
+node src/cli/index.js --version
+node src/cli/index.js --help
 ```
 
 ### Testing & Building Portable ZIP

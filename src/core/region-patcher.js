@@ -9,14 +9,11 @@ const BACKUP_SUFFIX = '.agybak';
 const LOCK_SUFFIX = '.agylock';
 const LOCK_STALE_MS = 30 * 60 * 1000;
 const LOCK_GUARD_STALE_MS = 10 * 1000;
+const VERSION_CACHE_LIMIT = 64;
 const VERSION_CACHE = new Map();
 
-const X64_ORIGINAL = Buffer.from([0x80, 0x78, 0x08, 0x00, 0x74, 0x00, 0x48, 0x8b, 0x00, 0x24, 0x00, 0x48, 0x89, 0x00, 0x60]);
-const X64_PATCHED = Buffer.from([0xc6, 0x40, 0x08, 0x01, 0x90, 0x90, 0x48, 0x8b, 0x00, 0x24, 0x00, 0x48, 0x89, 0x00, 0x60]);
-const X64_MASK = [1, 1, 1, 1, 1, 0, 1, 1, 0, 1, 0, 1, 1, 0, 1];
-const X64_FIX = Buffer.from([0xc6, 0x40, 0x08, 0x01, 0x90, 0x90]);
-
 const PE_MACHINE_AMD64 = 0x8664;
+const IMAGE_SCN_MEM_EXECUTE = 0x20000000;
 
 /**
  * Check whether a PID is still alive (EPERM means it exists but belongs to another user).
@@ -199,10 +196,6 @@ function acquireFileLock(lockPath) {
       // Never force-delete a lock we cannot prove is ours (it may have been reclaimed by another process).
     }
   };
-}
-
-function normalizeWindowsPath(value) {
-  return path.resolve(String(value || '')).replace(/\//g, '\\').toLowerCase();
 }
 
 /**
@@ -498,6 +491,10 @@ function readAntigravityVersion(managerPath) {
   }
 
   VERSION_CACHE.set(cacheKey, { stamp, version });
+  while (VERSION_CACHE.size > VERSION_CACHE_LIMIT) {
+    const oldest = VERSION_CACHE.keys().next().value;
+    VERSION_CACHE.delete(oldest);
+  }
   return version;
 }
 
@@ -713,10 +710,15 @@ function parsePeInfo(source) {
     const virtualSize = secTable.readUInt32LE(off + 8);
     const rawSize = secTable.readUInt32LE(off + 16);
     const rawPtr = secTable.readUInt32LE(off + 20);
-    sections.push({ name, virtualSize, rawSize, rawPtr });
+    const characteristics = secTable.readUInt32LE(off + 36);
+    sections.push({ name, virtualSize, rawSize, rawPtr, characteristics });
   }
 
-  const textSection = sections.find(s => s.name === '.text') || null;
+  const isExecutable = s => (s.characteristics & IMAGE_SCN_MEM_EXECUTE) !== 0;
+  const textSection = sections.find(s => s.name === '.text' && isExecutable(s))
+    || sections.find(isExecutable)
+    || sections.find(s => s.name === '.text')
+    || null;
   return {
     machine,
     isX64: machine === PE_MACHINE_AMD64,
@@ -726,30 +728,52 @@ function parsePeInfo(source) {
   };
 }
 
-function findMatches(data, signature, mask, baseOffset = 0) {
-  const hits = [];
-  if (!data || data.length < signature.length) return hits;
-  const needle = Buffer.from([signature[0]]);
-  let offset = 0;
-  while (offset <= data.length - signature.length) {
-    const candidate = data.indexOf(needle, offset);
-    if (candidate < 0 || candidate > data.length - signature.length) break;
-    let matches = true;
-    for (let i = 0; i < signature.length; i += 1) {
-      if (mask[i] && data[candidate + i] !== signature[i]) {
-        matches = false;
-        break;
-      }
-    }
-    if (matches) hits.push(baseOffset + candidate);
-    offset = candidate + 1;
-  }
-  return hits;
+function isRexPrefix(byte) {
+  return byte >= 0x40 && byte <= 0x4f;
 }
 
+/**
+ * Iterate opcode occurrences lazily. A preceding 0x40-0x4f byte is deliberately not folded in
+ * here: it may just as well be the last byte of the previous instruction (e.g. the disp8 of
+ * `mov rax, [rsp+0x40]` directly before the Region gate in the shipped Antigravity binary).
+ * Callers try the raw opcode offset first and only fall back to the REX-folded offset
+ * (opcodeOffset - 1) when the raw decoding fails, which is what genuine REX.B encodings need.
+ */
+function forEachOpcodeOffset(data, opcode, callback) {
+  let offset = data.indexOf(opcode);
+  while (offset >= 0) {
+    callback(offset);
+    offset = data.indexOf(opcode, offset + 1);
+  }
+}
+
+function opcodeCandidates(data, opcodeOffset) {
+  // Raw opcode offset first: a 0x40-0x4f byte in front of it usually belongs to the previous
+  // instruction and must never be stolen. A folded match (opcodeOffset - 1) is only reachable
+  // when the raw decoding fails, which happens for genuine REX.B gates (base r8-r15) because
+  // the result suffix then stores through the same r8-r15 base and rejects the low-register
+  // raw decoding. A REX.W-only prefix (0x48) can never rescue a failing raw match: it does not
+  // change base/group/addressing, so the raw decoding either already matched or both fail.
+  // In the folded path REX.B bytes with ignored W/X bits (0x49/0x43/0x4b) decode like 0x41 and
+  // the patch always normalizes them to the canonical 0x41 form written by encodeSetRegionFlag.
+  if (opcodeOffset > 0 && isRexPrefix(data[opcodeOffset - 1])) {
+    return [opcodeOffset, opcodeOffset - 1];
+  }
+  return [opcodeOffset];
+}
+
+// Original gate = cmp (4-9 bytes: disp8/disp32, optional SIB, REX.B for r8-r15) + je rel8/rel32
+// (2 or 6 bytes). Since opcodeCandidates prefers the raw opcode offset, an optional REX.W-only
+// prefix in front of a low-register cmp stays outside the patch region, so the NOP padding
+// written by encodeSetRegionFlag is always exactly one of:
+//   disp8 + rel8  -> 2 NOPs,   disp32 + rel8  -> 5 NOPs,
+//   disp8 + rel32 -> 6 NOPs,   disp32 + rel32 -> 9 NOPs.
+const ORIGINAL_BRANCH_NOP_COUNTS = new Set([2, 5, 6, 9]);
+
 function readRexPrefix(data, offset, end) {
+  if (offset >= end) return { rex: 0, offset };
   const prefix = data[offset];
-  if (offset < end && prefix >= 0x40 && prefix <= 0x4f) {
+  if (isRexPrefix(prefix)) {
     return { rex: prefix, offset: offset + 1 };
   }
   return { rex: 0, offset };
@@ -763,13 +787,18 @@ function decodeMemoryOperand(data, offset, end, modrm, rex) {
   const mod = modrm >>> 6;
   const rm = modrm & 7;
   if (mod !== 1 && mod !== 2) return null;
+  // REX.X only extends a SIB index register, which this gate never uses.
+  if (rex & 0x02) return null;
 
   let baseReg = rm | ((rex & 0x01) ? 8 : 0);
   if (rm === 4) {
     if (offset >= end) return null;
     const sib = data[offset++];
+    // Canonical encodings use scale 0 and no index; non-zero scale bits are meaningless without
+    // an index register and never appear in compiler output for this addressing form.
+    if ((sib >>> 6) !== 0) return null;
     const indexReg = (sib >>> 3) & 7;
-    if (indexReg !== 4 || (rex & 0x02)) return null;
+    if (indexReg !== 4) return null;
     baseReg = (sib & 7) | ((rex & 0x01) ? 8 : 0);
   }
 
@@ -817,7 +846,7 @@ function decodeEqualBranch(data, offset, end) {
   // The target gate skips forward to the alternate result path.
   const target = offset + length + displacement;
   if (displacement <= 0 || target >= end) return null;
-  return { length };
+  return { length, target };
 }
 
 function decodeMoveFromStack(data, offset, end) {
@@ -830,7 +859,8 @@ function decodeMoveFromStack(data, offset, end) {
   const modrm = data[offset++];
   const register = ((modrm >>> 3) & 7) | ((rex & 0x04) ? 8 : 0);
   const memory = decodeMemoryOperand(data, offset, end, modrm, rex);
-  if (!memory || memory.baseReg !== 4) return null;
+  // The gate reads its local result struct above rsp (Windows x64 has no red zone).
+  if (!memory || memory.baseReg !== 4 || memory.displacement < 0) return null;
   return { register, length: memory.nextOffset - start };
 }
 
@@ -869,74 +899,75 @@ function encodeSetRegionFlag(baseReg, patchLength) {
   return Buffer.from(bytes);
 }
 
+function decodeOriginalGate(data, offset) {
+  const cmp = decodeByteMemoryImmediate(data, offset, data.length, 0x80, 7, 0x00);
+  if (!cmp) return null;
+  const branchOffset = offset + cmp.length;
+  const branch = decodeEqualBranch(data, branchOffset, data.length);
+  if (!branch) return null;
+  const suffixOffset = branchOffset + branch.length;
+  const suffix = decodeResultSuffix(data, suffixOffset, data.length, cmp.baseReg);
+  if (!suffix) return null;
+  // The conditional branch must jump past the result suffix, not into its middle.
+  if (branch.target < suffixOffset + suffix.length) return null;
+  const patchLength = cmp.length + branch.length;
+  const patchBytes = encodeSetRegionFlag(cmp.baseReg, patchLength);
+  if (!patchBytes) return null;
+  return { patchLength, patchBytes };
+}
+
+function decodePatchedGate(data, offset) {
+  const set = decodeByteMemoryImmediate(data, offset, data.length, 0xc6, 0, 0x01);
+  if (!set) return null;
+  // Only the exact bytes produced by encodeSetRegionFlag are a patch: REX.B 0x41 (never 0x43/
+  // 0x49/0x4b with REX.X/REX.W), mod=1 disp8, SIB 0x24 only for rsp/r12 (never a non-zero scale
+  // like 0x64/0xa4/0xe4), disp 0x08, imm 0x01. Any other same-length mov byte form is unrelated code.
+  const canonicalSet = encodeSetRegionFlag(set.baseReg, set.length);
+  if (!canonicalSet || !data.subarray(offset, offset + set.length).equals(canonicalSet)) return null;
+  // The result suffix always starts with a REX byte (0x48-0x4f), never with 0x90, so the NOP
+  // run stops exactly where the padding of the patch ends. Counts above 9 cannot be a patch.
+  let nopCount = 0;
+  while (nopCount <= 9
+    && offset + set.length + nopCount < data.length
+    && data[offset + set.length + nopCount] === 0x90) {
+    nopCount += 1;
+  }
+  if (!ORIGINAL_BRANCH_NOP_COUNTS.has(nopCount)) return null;
+  const patchLength = set.length + nopCount;
+  if (!decodeResultSuffix(data, offset + patchLength, data.length, set.baseReg)) return null;
+  return { patchLength };
+}
+
 function collectRegionMatches(data, baseOffset = 0) {
   const original = new Map();
   const patched = new Map();
 
-  for (const offset of findMatches(data, X64_ORIGINAL, X64_MASK)) {
-    original.set(baseOffset + offset, {
-      offset: baseOffset + offset,
-      patchLength: X64_FIX.length,
-      patchBytes: X64_FIX,
-      signature: 'legacy',
-    });
-  }
-  for (const offset of findMatches(data, X64_PATCHED, X64_MASK)) {
-    patched.set(baseOffset + offset, {
-      offset: baseOffset + offset,
-      patchLength: X64_FIX.length,
-      signature: 'legacy',
-    });
-  }
-
-  let offset = data.indexOf(0x80);
-  while (offset >= 0) {
-    const cmp = decodeByteMemoryImmediate(data, offset, data.length, 0x80, 7, 0x00);
-    if (cmp) {
-      const branchOffset = offset + cmp.length;
-      const branch = decodeEqualBranch(data, branchOffset, data.length);
-      if (branch) {
-        const patchLength = cmp.length + branch.length;
-        const suffixOffset = branchOffset + branch.length;
-        const suffix = decodeResultSuffix(data, suffixOffset, data.length, cmp.baseReg);
-        const patchBytes = encodeSetRegionFlag(cmp.baseReg, patchLength);
-        if (suffix && patchBytes) {
-          original.set(baseOffset + offset, {
-            offset: baseOffset + offset,
-            patchLength,
-            patchBytes,
-            signature: 'semantic',
-          });
-        }
-      }
+  forEachOpcodeOffset(data, 0x80, (opcodeOffset) => {
+    for (const offset of opcodeCandidates(data, opcodeOffset)) {
+      const match = decodeOriginalGate(data, offset);
+      if (!match) continue;
+      original.set(baseOffset + offset, {
+        offset: baseOffset + offset,
+        patchLength: match.patchLength,
+        patchBytes: match.patchBytes,
+        signature: 'semantic',
+      });
+      break;
     }
-    offset = data.indexOf(0x80, offset + 1);
-  }
+  });
 
-  offset = data.indexOf(0xc6);
-  while (offset >= 0) {
-    const set = decodeByteMemoryImmediate(data, offset, data.length, 0xc6, 0, 0x01);
-    if (set) {
-      for (const nopCount of [2, 6]) {
-        const suffixOffset = offset + set.length + nopCount;
-        if (suffixOffset > data.length) continue;
-        let allNops = true;
-        for (let i = offset + set.length; i < suffixOffset; i += 1) {
-          if (data[i] !== 0x90) {
-            allNops = false;
-            break;
-          }
-        }
-        if (!allNops || !decodeResultSuffix(data, suffixOffset, data.length, set.baseReg)) continue;
-        patched.set(baseOffset + offset, {
-          offset: baseOffset + offset,
-          patchLength: set.length + nopCount,
-          signature: 'semantic',
-        });
-      }
+  forEachOpcodeOffset(data, 0xc6, (opcodeOffset) => {
+    for (const offset of opcodeCandidates(data, opcodeOffset)) {
+      const match = decodePatchedGate(data, offset);
+      if (!match) continue;
+      patched.set(baseOffset + offset, {
+        offset: baseOffset + offset,
+        patchLength: match.patchLength,
+        signature: 'semantic',
+      });
+      break;
     }
-    offset = data.indexOf(0xc6, offset + 1);
-  }
+  });
 
   return {
     original: Array.from(original.values()),
@@ -983,6 +1014,36 @@ function inspectBuffer(data) {
 }
 
 /**
+ * Read exactly `length` bytes at `position`; returns the number of bytes actually read.
+ */
+function readFullySync(fd, buffer, length, position) {
+  let total = 0;
+  while (total < length) {
+    const n = fs.readSync(fd, buffer, total, length - total, position + total);
+    if (n <= 0) break;
+    total += n;
+  }
+  return total;
+}
+
+/**
+ * fsync a file so a following rename cannot expose unflushed data after a crash.
+ */
+function fsyncFileSync(filePath) {
+  const fd = fs.openSync(filePath, 'r+');
+  try {
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function copyFileDurableSync(src, dst, flags) {
+  fs.copyFileSync(src, dst, flags);
+  fsyncFileSync(dst);
+}
+
+/**
  * Inspect a binary file on disk by reading only PE headers and the .text section when present.
  */
 function inspectBinaryFile(filePath) {
@@ -997,14 +1058,11 @@ function inspectBinaryFile(filePath) {
     if (pe && pe.textSection && pe.textSection.rawSize > 0 && pe.textSection.rawPtr < stat.size) {
       const readLen = Math.min(pe.textSection.rawSize, stat.size - pe.textSection.rawPtr);
       const textBuf = Buffer.allocUnsafe(readLen);
-      let totalRead = 0;
-      while (totalRead < readLen) {
-        const n = fs.readSync(fd, textBuf, totalRead, readLen - totalRead, pe.textSection.rawPtr + totalRead);
-        if (n <= 0) break;
-        totalRead += n;
+      const totalRead = readFullySync(fd, textBuf, readLen, pe.textSection.rawPtr);
+      if (totalRead === readLen) {
+        return inspectRegionSlice(textBuf, pe.textSection.rawPtr, stat.size);
       }
-      const scanSlice = totalRead === readLen ? textBuf : textBuf.subarray(0, totalRead);
-      return inspectRegionSlice(scanSlice, pe.textSection.rawPtr, stat.size);
+      // A short read must not be scanned as a truncated slice; fall back to a full read.
     }
 
     const fullBuf = fs.readFileSync(filePath);
@@ -1126,15 +1184,49 @@ function getRegionStatus(inputPath) {
 }
 
 /**
- * Verify a candidate backup file before refreshing or restoring it.
+ * Verify that two files are identical outside [patchOffset, patchOffset + patchLength).
+ * Compares in fixed-size chunks so large binaries (hundreds of MB) are never loaded whole.
  */
-function filesEqualExceptPatch(currentBuf, backupBuf, patchOffset, patchLength = X64_FIX.length) {
-  if (currentBuf.length !== backupBuf.length) return false;
-  if (Buffer.compare(currentBuf.subarray(0, patchOffset), backupBuf.subarray(0, patchOffset)) !== 0) {
+function filesEqualExceptPatch(currentPath, backupPath, patchOffset, patchLength) {
+  let sizeCurrent;
+  let sizeBackup;
+  try {
+    sizeCurrent = fs.statSync(currentPath).size;
+    sizeBackup = fs.statSync(backupPath).size;
+  } catch (_) {
     return false;
   }
-  const tailStart = patchOffset + patchLength;
-  return Buffer.compare(currentBuf.subarray(tailStart), backupBuf.subarray(tailStart)) === 0;
+  if (sizeCurrent !== sizeBackup) return false;
+
+  const size = sizeCurrent;
+  const chunkSize = 1024 * 1024;
+  const bufA = Buffer.allocUnsafe(chunkSize);
+  const bufB = Buffer.allocUnsafe(chunkSize);
+  const ranges = [
+    [0, Math.min(Math.max(patchOffset, 0), size)],
+    [Math.min(Math.max(patchOffset + patchLength, 0), size), size],
+  ];
+  const fdA = fs.openSync(currentPath, 'r');
+  let fdB = null;
+  try {
+    fdB = fs.openSync(backupPath, 'r');
+    for (const [start, end] of ranges) {
+      let pos = start;
+      while (pos < end) {
+        const len = Math.min(chunkSize, end - pos);
+        if (readFullySync(fdA, bufA, len, pos) !== len) return false;
+        if (readFullySync(fdB, bufB, len, pos) !== len) return false;
+        if (Buffer.compare(bufA.subarray(0, len), bufB.subarray(0, len)) !== 0) return false;
+        pos += len;
+      }
+    }
+    return true;
+  } finally {
+    try { fs.closeSync(fdA); } catch (_) {}
+    if (fdB !== null) {
+      try { fs.closeSync(fdB); } catch (_) {}
+    }
+  }
 }
 
 function applyRegionPatch(inputPath) {
@@ -1169,7 +1261,7 @@ function applyRegionPatch(inputPath) {
       // Always synchronize backup with the current unpatched binary so stale backups from updates never block restore
       const tmpBak = backupPath + '.agytmp';
       try {
-        fs.copyFileSync(managerPath, tmpBak);
+        copyFileDurableSync(managerPath, tmpBak);
         fs.renameSync(tmpBak, backupPath);
       } catch (err) {
         try { if (fs.existsSync(tmpBak)) fs.unlinkSync(tmpBak); } catch (_) {}
@@ -1177,6 +1269,12 @@ function applyRegionPatch(inputPath) {
       }
     } else {
       fs.copyFileSync(managerPath, backupPath, fs.constants.COPYFILE_EXCL);
+      try {
+        fsyncFileSync(backupPath);
+      } catch (err) {
+        try { if (fs.existsSync(backupPath)) fs.unlinkSync(backupPath); } catch (_) {}
+        throw err;
+      }
       createdBackup = true;
     }
 
@@ -1232,15 +1330,13 @@ function restoreRegionPatch(inputPath) {
       throw new Error('نسخهٔ پشتیبان با فایل فعلی تطبیق ندارد؛ بازگردانی خودکار انجام نشد.');
     }
 
-    const current = fs.readFileSync(managerPath);
-    const data = fs.readFileSync(backupPath);
-    if (!filesEqualExceptPatch(current, data, currentScan.offset, currentScan.patchLength)) {
+    if (!filesEqualExceptPatch(managerPath, backupPath, currentScan.offset, currentScan.patchLength)) {
       throw new Error('نسخهٔ پشتیبان متعلق به همین نسخهٔ فایل نیست؛ بازگردانی متوقف شد.');
     }
 
     const tempPath = managerPath + '.agytmp';
     try {
-      fs.writeFileSync(tempPath, data);
+      copyFileDurableSync(backupPath, tempPath);
       fs.renameSync(tempPath, managerPath);
     } catch (error) {
       try { if (fs.existsSync(tempPath)) fs.unlinkSync(tempPath); } catch (_) {}
@@ -1262,6 +1358,7 @@ function restoreRegionPatch(inputPath) {
 module.exports = {
   findManagerBinary,
   resolveManagerPath,
+  resolveResourcesDir,
   findRegistryInstallRoots,
   readAsarHeader,
   readAsarEntry,
