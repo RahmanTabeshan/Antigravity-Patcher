@@ -9,8 +9,8 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Antigravity Patcher")]
 [assembly: AssemblyDescription("GUI Launcher for Antigravity Patcher")]
 [assembly: AssemblyProduct("Antigravity Patcher")]
-[assembly: AssemblyVersion("1.11.0.0")]
-[assembly: AssemblyFileVersion("1.11.0.0")]
+[assembly: AssemblyVersion("1.12.0.0")]
+[assembly: AssemblyFileVersion("1.12.0.0")]
 
 internal static class AntigravityLauncher
 {
@@ -170,14 +170,19 @@ internal static class AntigravityLauncher
     {
         try
         {
-            string expectedGui = Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "src", "gui", "server.js"));
+            string baseDir = AppDomain.CurrentDomain.BaseDirectory;
+            string expectedGui = Path.GetFullPath(Path.Combine(baseDir, "src", "gui", "server.js"));
+            string legacyGui = Path.GetFullPath(Path.Combine(baseDir, "font-gui.js"));
             using (var searcher = new ManagementObjectSearcher("SELECT ProcessId, CommandLine FROM Win32_Process WHERE Name = 'node.exe'"))
             using (ManagementObjectCollection results = searcher.Get())
             {
                 foreach (ManagementObject obj in results)
                 {
                     string cmd = obj["CommandLine"] as string;
-                    if (string.IsNullOrEmpty(cmd) || cmd.IndexOf(expectedGui, StringComparison.OrdinalIgnoreCase) < 0)
+                    if (string.IsNullOrEmpty(cmd)) continue;
+                    bool matchesCurrent = cmd.IndexOf(expectedGui, StringComparison.OrdinalIgnoreCase) >= 0;
+                    bool matchesLegacy = cmd.IndexOf(legacyGui, StringComparison.OrdinalIgnoreCase) >= 0;
+                    if (!matchesCurrent && !matchesLegacy)
                     {
                         continue;
                     }

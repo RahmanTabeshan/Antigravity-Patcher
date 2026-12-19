@@ -63,6 +63,12 @@ function renderRegionStatus(status) {
     stateText.textContent = isBusyProcess
       ? (versionLabel + '؛ ' + runningLabel + '؛ برای بازگردانی ابتدا آن را ببندید.')
       : (versionLabel + '؛ تغییر فعال است.');
+  } else if (status.state === 'partial') {
+    badge.className = 'badge badge-warn';
+    badge.textContent = 'پچ ناقص';
+    stateText.textContent = isBusyProcess
+      ? (versionLabel + '؛ ' + runningLabel + '؛ برای تکمیل پچ ابتدا آن را ببندید.')
+      : (versionLabel + '؛ بخشی از تغییرات اعمال شده؛ برای تکمیل دوباره «اعمال تغییر» را بزنید.');
   } else if (status.state === 'unpatched') {
     badge.className = 'badge badge-info';
     badge.textContent = 'آمادهٔ پچ';
@@ -81,8 +87,8 @@ function renderRegionStatus(status) {
       : 'نسخه و ساختار language_server.exe شناسایی نشد؛ اعمال تغییر غیرفعال است.';
   }
 
-  applyButton.disabled = !status.found || status.state !== 'unpatched' || isBusyProcess;
-  restoreButton.disabled = !status.found || status.state !== 'patched' || !status.backupExists || isBusyProcess;
+  applyButton.disabled = !status.found || (status.state !== 'unpatched' && status.state !== 'partial') || isBusyProcess;
+  restoreButton.disabled = !status.found || (status.state !== 'patched' && status.state !== 'partial') || !status.backupExists || isBusyProcess;
 }
 
 async function refreshRegionStatus(notify = false, forceRefresh = false) {

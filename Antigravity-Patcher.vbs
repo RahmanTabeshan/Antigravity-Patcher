@@ -24,10 +24,11 @@ If nodePath = "" Then
     WScript.Quit 1
 End If
 
-' Stop only node.exe processes running this project's src\gui\server.js before starting a fresh server
-Dim psGuiPath
+' Stop only node.exe processes running this project's src\gui\server.js or legacy font-gui.js before starting a fresh server
+Dim psGuiPath, psLegacyGuiPath
 psGuiPath = Replace(guiScript, "'", "''")
-WshShell.Run "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -Command ""$m='" & psGuiPath & "'; Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq 'node.exe' -and $_.CommandLine -and $_.CommandLine.IndexOf($m, [System.StringComparison]::OrdinalIgnoreCase) -ge 0 } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }""", 0, True
+psLegacyGuiPath = Replace(fso.BuildPath(scriptDir, "font-gui.js"), "'", "''")
+WshShell.Run "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -Command ""$m='" & psGuiPath & "'; $old='" & psLegacyGuiPath & "'; Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq 'node.exe' -and $_.CommandLine -and ($_.CommandLine.IndexOf($m, [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -or $_.CommandLine.IndexOf($old, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }""", 0, True
 
 ' Launch GUI server hidden using the verified Node.js 22.12+ binary
 WshShell.Run """" & nodePath & """ """ & guiScript & """", 0, False

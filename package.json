@@ -1,6 +1,6 @@
 {
   "name": "antigravity-patcher",
-  "version": "1.11.0",
+  "version": "1.12.0",
   "description": "Persian/Arabic typography manager and local Region fix GUI for Antigravity",
   "main": "src/core/index.js",
   "repository": {

@@ -19,6 +19,10 @@
 
 * { box-sizing: border-box; }
 
+html {
+  scrollbar-gutter: stable;
+}
+
 body {
   font-family: 'Vazirmatn', 'Segoe UI', Tahoma, sans-serif;
   background: radial-gradient(circle at top, #171c28 0%, var(--bg) 62%);
@@ -27,8 +31,8 @@ body {
   min-height: 100vh;
   display: flex;
   justify-content: center;
-  align-items: center;
-  padding: 14px 16px;
+  align-items: flex-start;
+  padding: clamp(20px, 5vh, 52px) 16px 24px;
 }
 
 .card {

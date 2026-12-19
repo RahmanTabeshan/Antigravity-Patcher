@@ -28,3 +28,40 @@ refreshStatus().catch(() => {
   showToast('❌ خطا در دریافت وضعیت اولیه از سرور.', 'error');
 });
 refreshRegionStatus();
+
+(function initTabLifecycle() {
+  const tabId = (window.crypto && typeof window.crypto.randomUUID === 'function')
+    ? window.crypto.randomUUID()
+    : (Date.now() + '-' + Math.random().toString(36).slice(2));
+  const payload = JSON.stringify({ tabId });
+
+  function sendHeartbeat() {
+    fetch('/api/heartbeat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: payload,
+    }).catch(() => {});
+  }
+
+  let byeSent = false;
+  function sendBye() {
+    if (byeSent) return;
+    byeSent = true;
+    try {
+      if (navigator.sendBeacon) {
+        navigator.sendBeacon('/api/bye', new Blob([payload], { type: 'application/json' }));
+        return;
+      }
+    } catch (_) {}
+    fetch('/api/bye', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: payload,
+      keepalive: true,
+    }).catch(() => {});
+  }
+
+  sendHeartbeat();
+  setInterval(sendHeartbeat, 7000);
+  window.addEventListener('pagehide', sendBye);
+})();

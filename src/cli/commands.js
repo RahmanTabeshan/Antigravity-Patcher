@@ -56,6 +56,12 @@ function handleRegionCommand(cliArgs) {
     console.log(`🔍 language_server.exe path: ${status.managerPath}`);
     console.log(`📦 Antigravity version: ${status.version || 'Unknown'}`);
     console.log(`🧩 Region status: ${status.state} (${status.architecture || 'unknown'})`);
+    if (status.gates) {
+      const gateText = Object.entries(status.gates)
+        .map(([id, gate]) => `${id}=${gate ? gate.state : 'missing'}`)
+        .join(', ');
+      console.log(`   Gates: ${gateText}`);
+    }
     console.log(`💾 Backup (.agybak): ${status.backupExists ? 'Present' : 'Missing'}`);
     console.log(`⚙️  Process status: ${running.running ? `Running (PID ${running.pids.join(', ')})` : 'Stopped'}`);
     return;

@@ -56,6 +56,10 @@ const INDEX_HTML_CACHE = fs.readFileSync(path.join(PUBLIC_DIR, 'index.html'), 'u
   .replace('<title>Antigravity Patcher</title>', `<title>Antigravity Patcher v${APP_VERSION}</title>`)
   .replace('>v—</span>', `>v${APP_VERSION}</span>`);
 
+const CLIENT_TIMEOUT_MS = 20 * 1000;
+const SHUTDOWN_GRACE_MS = 5 * 1000;
+const STARTUP_IDLE_MS = 60 * 1000;
+
 function createAppServer({
   initialAsarPath = null,
   initialManagerPath = null,
@@ -64,12 +68,79 @@ function createAppServer({
   installAsarFn = installAsarPackage,
   checkAntigravityRunningFn = checkAntigravityRunning,
   openFolderFn = null,
+  autoShutdown = false,
+  shutdownGraceMs = SHUTDOWN_GRACE_MS,
+  clientTimeoutMs = CLIENT_TIMEOUT_MS,
+  startupIdleMs = STARTUP_IDLE_MS,
+  onShutdown = null,
 } = {}) {
   let currentAsarPath = findAsarPath(initialAsarPath);
   let currentManagerPath = initialManagerPath
     ? resolveManagerPath(initialManagerPath)
     : (resolveManagerPath(currentAsarPath) || findManagerBinary());
   let isBusy = false;
+  let server = null;
+  let shutdownTriggered = false;
+  let shutdownTimer = null;
+  let sawClient = false;
+  const startedAt = Date.now();
+  let lastClientActivityAt = startedAt;
+  const activeClients = new Map();
+
+  function triggerShutdown() {
+    if (shutdownTriggered || isBusy) return;
+    shutdownTriggered = true;
+    clearInterval(sweepTimer);
+    if (shutdownTimer) {
+      clearTimeout(shutdownTimer);
+      shutdownTimer = null;
+    }
+    if (typeof onShutdown === 'function') {
+      onShutdown();
+      return;
+    }
+    if (server) {
+      server.close(() => process.exit(0));
+      if (typeof server.closeAllConnections === 'function') server.closeAllConnections();
+      setTimeout(() => process.exit(0), 1500).unref();
+    } else {
+      process.exit(0);
+    }
+  }
+
+  function pruneStaleClients(now = Date.now()) {
+    for (const [id, lastSeen] of activeClients.entries()) {
+      if (now - lastSeen > clientTimeoutMs) {
+        activeClients.delete(id);
+      }
+    }
+  }
+
+  function evaluateShutdown() {
+    if (!autoShutdown || shutdownTriggered || isBusy) return;
+    const now = Date.now();
+    pruneStaleClients(now);
+    if (activeClients.size > 0) return;
+    if (sawClient) {
+      if (now - lastClientActivityAt >= shutdownGraceMs) triggerShutdown();
+    } else if (now - startedAt >= startupIdleMs) {
+      triggerShutdown();
+    }
+  }
+
+  function scheduleGraceCheck() {
+    if (!autoShutdown || shutdownTriggered) return;
+    if (shutdownTimer) clearTimeout(shutdownTimer);
+    shutdownTimer = setTimeout(() => {
+      shutdownTimer = null;
+      evaluateShutdown();
+    }, shutdownGraceMs + 50);
+    if (typeof shutdownTimer.unref === 'function') shutdownTimer.unref();
+  }
+
+  const sweepIntervalMs = Math.max(500, Math.min(5000, Math.floor(shutdownGraceMs / 2) || 500));
+  const sweepTimer = autoShutdown ? setInterval(evaluateShutdown, sweepIntervalMs) : null;
+  if (sweepTimer && typeof sweepTimer.unref === 'function') sweepTimer.unref();
 
   function ensureManagerPath(forceRefresh = false) {
     if (forceRefresh) {
@@ -172,7 +243,7 @@ function createAppServer({
     return true;
   }
 
-  return http.createServer(async (req, res) => {
+  server = http.createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
     res.setHeader('Pragma', 'no-cache');
     res.setHeader('Expires', '0');
@@ -242,6 +313,39 @@ function createAppServer({
         return;
       }
       serveFileFromRoot(res, PUBLIC_DIR, requested);
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/heartbeat') {
+      try {
+        const body = await readJsonBody(req);
+        const tabId = typeof body.tabId === 'string' && body.tabId.trim() ? body.tabId.trim().slice(0, 128) : 'default';
+        const now = Date.now();
+        sawClient = true;
+        lastClientActivityAt = now;
+        activeClients.set(tabId, now);
+        if (shutdownTimer) {
+          clearTimeout(shutdownTimer);
+          shutdownTimer = null;
+        }
+        sendJson(res, 200, { ok: true });
+      } catch (e) {
+        sendJson(res, e.statusCode || 400, { ok: false, error: e.message });
+      }
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/bye') {
+      try {
+        const body = await readJsonBody(req);
+        const tabId = typeof body.tabId === 'string' && body.tabId.trim() ? body.tabId.trim().slice(0, 128) : 'default';
+        activeClients.delete(tabId);
+        lastClientActivityAt = Date.now();
+        if (activeClients.size === 0) scheduleGraceCheck();
+        sendJson(res, 200, { ok: true });
+      } catch (e) {
+        sendJson(res, e.statusCode || 400, { ok: false, error: e.message });
+      }
       return;
     }
 
@@ -490,11 +594,19 @@ function createAppServer({
     res.writeHead(404);
     res.end();
   });
+  server.on('close', () => {
+    if (sweepTimer) clearInterval(sweepTimer);
+    if (shutdownTimer) {
+      clearTimeout(shutdownTimer);
+      shutdownTimer = null;
+    }
+  });
+  return server;
 }
 
 if (require.main === module) {
   const args = parseGuiArgs(process.argv.slice(2));
-  const server = createAppServer({ initialAsarPath: args.asar });
+  const server = createAppServer({ initialAsarPath: args.asar, autoShutdown: true });
   const targetUrl = `http://127.0.0.1:${args.port}`;
 
   server.on('error', (e) => {

@@ -938,15 +938,81 @@ function decodePatchedGate(data, offset) {
   return { patchLength };
 }
 
+// Free-tier eligibility gate inside authclient.checkFreeTierEligibility (Go, x64):
+//   cmp r9, 9 ; jne +rel8 ; movabs r9, "free-tier" ; cmp [r8], r9 ; jne +rel8 ; cmp byte [r8+8], 'r'
+// The patch turns the first jne (0x75) into jmp (0xeb) with the same displacement so the
+// "free-tier" plan check is always skipped, matching what the region/eligibility bypass needs.
+const FREE_TIER_MOVABS = Buffer.from([0x49, 0xb9, 0x66, 0x72, 0x65, 0x65, 0x2d, 0x74, 0x69, 0x65]);
+const FREE_TIER_CMP_LEN = Buffer.from([0x49, 0x83, 0xf9, 0x09]);
+const FREE_TIER_CMP_REF = Buffer.from([0x4d, 0x39, 0x08]);
+const FREE_TIER_CMP_BYTE = Buffer.from([0x41, 0x80, 0x78, 0x08, 0x72]);
+const FREE_TIER_TAIL_LENGTH = 20;
+const FREE_TIER_ORIGINAL_OPCODE = 0x75;
+const FREE_TIER_PATCHED_OPCODE = 0xeb;
+
+function decodeFreeTierAt(data, movabsOffset) {
+  const cmpOffset = movabsOffset - 6;
+  const branchOffset = movabsOffset - 2;
+  if (cmpOffset < 0 || movabsOffset + FREE_TIER_TAIL_LENGTH > data.length) return null;
+  if (!data.subarray(cmpOffset, cmpOffset + 4).equals(FREE_TIER_CMP_LEN)) return null;
+
+  const opcode = data[branchOffset];
+  if (opcode !== FREE_TIER_ORIGINAL_OPCODE && opcode !== FREE_TIER_PATCHED_OPCODE) return null;
+  const displacement = data.readInt8(branchOffset + 1);
+  if (displacement <= 0) return null;
+  const target = branchOffset + 2 + displacement;
+  // The branch must jump past the whole "free-tier" comparison block.
+  if (target <= movabsOffset + FREE_TIER_TAIL_LENGTH || target >= data.length) return null;
+
+  if (!data.subarray(movabsOffset, movabsOffset + 10).equals(FREE_TIER_MOVABS)) return null;
+  const refOffset = movabsOffset + 10;
+  if (!data.subarray(refOffset, refOffset + 3).equals(FREE_TIER_CMP_REF)) return null;
+  if (data[refOffset + 3] !== 0x75) return null;
+  const tailDisplacement = data.readInt8(refOffset + 4);
+  if (tailDisplacement <= 0) return null;
+  // Both mismatch branches of the "free-tier" comparison converge on the same alternate path.
+  // Other code that happens to compare a string against "free-tier" (for example a generic
+  // string-equality helper elsewhere in the binary) does not share this shape.
+  if (refOffset + 5 + tailDisplacement !== target) return null;
+  if (!data.subarray(refOffset + 5, refOffset + 10).equals(FREE_TIER_CMP_BYTE)) return null;
+
+  const patched = opcode === FREE_TIER_PATCHED_OPCODE;
+  return {
+    offset: branchOffset,
+    patchLength: 2,
+    state: patched ? 'patched' : 'unpatched',
+    patchBytes: patched ? null : Buffer.from([FREE_TIER_PATCHED_OPCODE, displacement & 0xff]),
+  };
+}
+
+// True only for a "free-tier" comparison block that has the full gate shape except for the
+// branch-target convergence check; used to flag a mutated/unknown gate instead of ignoring it.
+function isFreeTierGateLike(data, movabsOffset) {
+  const cmpOffset = movabsOffset - 6;
+  if (cmpOffset < 0 || movabsOffset + FREE_TIER_TAIL_LENGTH > data.length) return false;
+  if (!data.subarray(cmpOffset, cmpOffset + 4).equals(FREE_TIER_CMP_LEN)) return false;
+  const opcode = data[movabsOffset - 2];
+  if (opcode !== FREE_TIER_ORIGINAL_OPCODE && opcode !== FREE_TIER_PATCHED_OPCODE) return false;
+  const displacement = data.readInt8(movabsOffset - 1);
+  if (displacement <= 0) return false;
+  const target = movabsOffset + displacement;
+  if (target <= movabsOffset + FREE_TIER_TAIL_LENGTH || target >= data.length) return false;
+  const refOffset = movabsOffset + 10;
+  if (!data.subarray(refOffset, refOffset + 3).equals(FREE_TIER_CMP_REF)) return false;
+  if (data[refOffset + 3] !== 0x75) return false;
+  if (data.readInt8(refOffset + 4) <= 0) return false;
+  return data.subarray(refOffset + 5, refOffset + 10).equals(FREE_TIER_CMP_BYTE);
+}
+
 function collectRegionMatches(data, baseOffset = 0) {
-  const original = new Map();
-  const patched = new Map();
+  const authOriginal = new Map();
+  const authPatched = new Map();
 
   forEachOpcodeOffset(data, 0x80, (opcodeOffset) => {
     for (const offset of opcodeCandidates(data, opcodeOffset)) {
       const match = decodeOriginalGate(data, offset);
       if (!match) continue;
-      original.set(baseOffset + offset, {
+      authOriginal.set(baseOffset + offset, {
         offset: baseOffset + offset,
         patchLength: match.patchLength,
         patchBytes: match.patchBytes,
@@ -960,7 +1026,7 @@ function collectRegionMatches(data, baseOffset = 0) {
     for (const offset of opcodeCandidates(data, opcodeOffset)) {
       const match = decodePatchedGate(data, offset);
       if (!match) continue;
-      patched.set(baseOffset + offset, {
+      authPatched.set(baseOffset + offset, {
         offset: baseOffset + offset,
         patchLength: match.patchLength,
         signature: 'semantic',
@@ -969,10 +1035,53 @@ function collectRegionMatches(data, baseOffset = 0) {
     }
   });
 
+  const freeTierOriginal = new Map();
+  const freeTierPatched = new Map();
+  let freeTierInvalid = 0;
+  let movabsOffset = data.indexOf(FREE_TIER_MOVABS);
+  while (movabsOffset >= 0) {
+    const match = decodeFreeTierAt(data, movabsOffset);
+    if (match) {
+      const entry = {
+        offset: baseOffset + match.offset,
+        patchLength: match.patchLength,
+        signature: 'freeTier',
+        ...(match.patchBytes ? { patchBytes: match.patchBytes } : {}),
+      };
+      (match.state === 'patched' ? freeTierPatched : freeTierOriginal).set(entry.offset, entry);
+    } else if (isFreeTierGateLike(data, movabsOffset)) {
+      freeTierInvalid += 1;
+    }
+    movabsOffset = data.indexOf(FREE_TIER_MOVABS, movabsOffset + 1);
+  }
+
   return {
-    original: Array.from(original.values()),
-    patched: Array.from(patched.values()),
+    auth: { original: Array.from(authOriginal.values()), patched: Array.from(authPatched.values()) },
+    freeTier: {
+      original: Array.from(freeTierOriginal.values()),
+      patched: Array.from(freeTierPatched.values()),
+      invalid: freeTierInvalid,
+    },
   };
+}
+
+function summarizeGate(id, originalMatches, patchedMatches) {
+  if (patchedMatches.length === 1 && originalMatches.length === 0) {
+    return { id, state: 'patched', offset: patchedMatches[0].offset, patchLength: patchedMatches[0].patchLength };
+  }
+  if (originalMatches.length === 1 && patchedMatches.length === 0) {
+    return {
+      id,
+      state: 'unpatched',
+      offset: originalMatches[0].offset,
+      patchLength: originalMatches[0].patchLength,
+      patchBytes: originalMatches[0].patchBytes,
+    };
+  }
+  if (originalMatches.length === 0 && patchedMatches.length === 0) {
+    return { id, state: 'missing', offset: null, patchLength: null };
+  }
+  return { id, state: 'unknown', offset: null, patchLength: null };
 }
 
 function inspectRegionSlice(scanSlice, baseOffset = 0, size = null) {
@@ -981,14 +1090,37 @@ function inspectRegionSlice(scanSlice, baseOffset = 0, size = null) {
     architecture: 'x64',
     ...(size === null ? {} : { size }),
   };
+  const gates = {
+    auth: summarizeGate('auth', matches.auth.original, matches.auth.patched),
+    freeTier: summarizeGate('freeTier', matches.freeTier.original, matches.freeTier.patched),
+  };
+  if (matches.freeTier.invalid > 0) {
+    // A "free-tier" signature that does not decode as the known gate is treated as unknown,
+    // never as a binary that simply lacks the gate.
+    gates.freeTier = { id: 'freeTier', state: 'unknown', offset: null, patchLength: null };
+  }
 
-  if (matches.patched.length === 1 && matches.original.length === 0) {
-    return { state: 'patched', ...matches.patched[0], ...common };
+  // The auth gate is required; the free-tier gate is optional for older/other binaries that do not contain it.
+  if (gates.auth.state === 'unknown' || gates.auth.state === 'missing' || gates.freeTier.state === 'unknown') {
+    return { state: 'unknown', offset: null, patchLength: null, ...common, gates };
   }
-  if (matches.patched.length === 0 && matches.original.length === 1) {
-    return { state: 'unpatched', ...matches.original[0], ...common };
-  }
-  return { state: 'unknown', offset: null, patchLength: null, ...common };
+
+  const activeGates = [gates.auth, gates.freeTier].filter(gate => gate.state !== 'missing');
+  const patchedCount = activeGates.filter(gate => gate.state === 'patched').length;
+  let state = 'unknown';
+  if (patchedCount === 0) state = 'unpatched';
+  else if (patchedCount === activeGates.length) state = 'patched';
+  else state = 'partial';
+
+  const result = {
+    state,
+    offset: gates.auth.offset,
+    patchLength: gates.auth.patchLength,
+    ...common,
+    gates,
+  };
+  if (state === 'unpatched' && gates.auth.patchBytes) result.patchBytes = gates.auth.patchBytes;
+  return result;
 }
 
 /**
@@ -1151,6 +1283,11 @@ function checkManagerRunning(managerPath, options = {}) {
   }
 }
 
+function serializeGateStatus(gate) {
+  if (!gate) return null;
+  return { state: gate.state, offset: gate.offset, patchLength: gate.patchLength };
+}
+
 function buildStatusRecord(managerPath, scan) {
   const backupPath = managerPath + BACKUP_SUFFIX;
   return {
@@ -1162,6 +1299,10 @@ function buildStatusRecord(managerPath, scan) {
     state: scan.state,
     size: scan.size,
     architecture: scan.architecture,
+    gates: scan.gates ? {
+      auth: serializeGateStatus(scan.gates.auth),
+      freeTier: serializeGateStatus(scan.gates.freeTier),
+    } : null,
   };
 }
 
@@ -1177,6 +1318,7 @@ function getRegionStatus(inputPath) {
       state: 'missing',
       size: null,
       architecture: null,
+      gates: null,
     };
   }
   const scan = inspectBinaryFile(managerPath);
@@ -1184,10 +1326,10 @@ function getRegionStatus(inputPath) {
 }
 
 /**
- * Verify that two files are identical outside [patchOffset, patchOffset + patchLength).
+ * Verify that two files are identical outside the given [offset, offset + length) ranges.
  * Compares in fixed-size chunks so large binaries (hundreds of MB) are never loaded whole.
  */
-function filesEqualExceptPatch(currentPath, backupPath, patchOffset, patchLength) {
+function filesEqualExceptRanges(currentPath, backupPath, ranges) {
   let sizeCurrent;
   let sizeBackup;
   try {
@@ -1199,18 +1341,39 @@ function filesEqualExceptPatch(currentPath, backupPath, patchOffset, patchLength
   if (sizeCurrent !== sizeBackup) return false;
 
   const size = sizeCurrent;
+  const clamped = [];
+  for (const range of ranges || []) {
+    const offset = Number(range && range.offset);
+    const length = Number(range && range.length);
+    if (!Number.isFinite(offset) || !Number.isFinite(length) || length <= 0) continue;
+    const start = Math.max(0, Math.min(offset, size));
+    const end = Math.max(0, Math.min(offset + length, size));
+    if (end > start) clamped.push({ start, end });
+  }
+  clamped.sort((a, b) => a.start - b.start);
+  const merged = [];
+  for (const range of clamped) {
+    const last = merged[merged.length - 1];
+    if (last && range.start <= last.end) last.end = Math.max(last.end, range.end);
+    else merged.push({ ...range });
+  }
+
+  const gaps = [];
+  let position = 0;
+  for (const range of merged) {
+    if (range.start > position) gaps.push([position, range.start]);
+    position = Math.max(position, range.end);
+  }
+  if (position < size) gaps.push([position, size]);
+
   const chunkSize = 1024 * 1024;
   const bufA = Buffer.allocUnsafe(chunkSize);
   const bufB = Buffer.allocUnsafe(chunkSize);
-  const ranges = [
-    [0, Math.min(Math.max(patchOffset, 0), size)],
-    [Math.min(Math.max(patchOffset + patchLength, 0), size), size],
-  ];
   const fdA = fs.openSync(currentPath, 'r');
   let fdB = null;
   try {
     fdB = fs.openSync(backupPath, 'r');
-    for (const [start, end] of ranges) {
+    for (const [start, end] of gaps) {
       let pos = start;
       while (pos < end) {
         const len = Math.min(chunkSize, end - pos);
@@ -1229,6 +1392,22 @@ function filesEqualExceptPatch(currentPath, backupPath, patchOffset, patchLength
   }
 }
 
+function gatesMatchLayout(currentGates, backupGates) {
+  const ids = new Set([...Object.keys(currentGates || {}), ...Object.keys(backupGates || {})]);
+  for (const id of ids) {
+    const current = currentGates ? currentGates[id] : null;
+    const backup = backupGates ? backupGates[id] : null;
+    const currentState = current ? current.state : 'missing';
+    const backupState = backup ? backup.state : 'missing';
+    if (currentState === 'missing' || backupState === 'missing') {
+      if (currentState !== backupState) return false;
+      continue;
+    }
+    if (current.offset !== backup.offset || current.patchLength !== backup.patchLength) return false;
+  }
+  return true;
+}
+
 function applyRegionPatch(inputPath) {
   const managerPath = resolveManagerPath(inputPath);
   if (!managerPath) throw new Error('فایل language_server.exe آنتی‌گراویتی پیدا نشد.');
@@ -1243,11 +1422,21 @@ function applyRegionPatch(inputPath) {
     if (scan.state === 'patched') {
       return { success: true, alreadyPatched: true, status: buildStatusRecord(managerPath, scan) };
     }
-    if (scan.state !== 'unpatched') {
+    if (scan.state !== 'unpatched' && scan.state !== 'partial') {
       throw new Error('این نسخه از Antigravity پشتیبانی نمی‌شود.');
     }
-    if (!Buffer.isBuffer(scan.patchBytes) || scan.patchBytes.length !== scan.patchLength) {
+
+    const gates = scan.gates || {};
+    const pending = Object.values(gates)
+      .filter(gate => gate && gate.state === 'unpatched')
+      .sort((a, b) => a.offset - b.offset);
+    if (pending.length === 0 || !gates.auth || gates.auth.state === 'missing') {
       throw new Error('الگوی پچ معتبر نیست؛ برای جلوگیری از تغییر فایل، عملیات متوقف شد.');
+    }
+    for (const gate of pending) {
+      if (!Buffer.isBuffer(gate.patchBytes) || gate.patchBytes.length !== gate.patchLength) {
+        throw new Error('الگوی پچ معتبر نیست؛ برای جلوگیری از تغییر فایل، عملیات متوقف شد.');
+      }
     }
 
     const backupPath = managerPath + BACKUP_SUFFIX;
@@ -1258,16 +1447,33 @@ function applyRegionPatch(inputPath) {
       if (backupScan.state !== 'unpatched') {
         throw new Error('فایل پشتیبان موجود معتبر نیست؛ برای جلوگیری از تخریب فایل، عملیات متوقف شد.');
       }
-      // Always synchronize backup with the current unpatched binary so stale backups from updates never block restore
-      const tmpBak = backupPath + '.agytmp';
-      try {
-        copyFileDurableSync(managerPath, tmpBak);
-        fs.renameSync(tmpBak, backupPath);
-      } catch (err) {
-        try { if (fs.existsSync(tmpBak)) fs.unlinkSync(tmpBak); } catch (_) {}
-        throw err;
+      if (scan.state === 'unpatched') {
+        // Always synchronize backup with the current unpatched binary so stale backups from updates never block restore
+        const tmpBak = backupPath + '.agytmp';
+        try {
+          copyFileDurableSync(managerPath, tmpBak);
+          fs.renameSync(tmpBak, backupPath);
+        } catch (err) {
+          try { if (fs.existsSync(tmpBak)) fs.unlinkSync(tmpBak); } catch (_) {}
+          throw err;
+        }
+      } else {
+        // Partial patch: keep the pristine backup, but verify it is the original counterpart of this binary.
+        const patchedRanges = Object.values(gates)
+          .filter(gate => gate.state === 'patched')
+          .map(gate => ({ offset: gate.offset, length: gate.patchLength }));
+        if (
+          !gatesMatchLayout(gates, backupScan.gates) ||
+          backupScan.size !== scan.size ||
+          !filesEqualExceptRanges(managerPath, backupPath, patchedRanges)
+        ) {
+          throw new Error('نسخهٔ پشتیبان با فایل فعلی تطبیق ندارد؛ عملیات متوقف شد.');
+        }
       }
     } else {
+      if (scan.state === 'partial') {
+        throw new Error('فایل فعلی بخشی از پچ را دارد و نسخهٔ پشتیبان اصلی موجود نیست؛ ابتدا فایل اصلی را بازگردانی کنید.');
+      }
       fs.copyFileSync(managerPath, backupPath, fs.constants.COPYFILE_EXCL);
       try {
         fsyncFileSync(backupPath);
@@ -1278,16 +1484,32 @@ function applyRegionPatch(inputPath) {
       createdBackup = true;
     }
 
-    let fd = null;
-    try {
-      fd = fs.openSync(managerPath, 'r+');
-      fs.writeSync(fd, scan.patchBytes, 0, scan.patchBytes.length, scan.offset);
-      fs.fsyncSync(fd);
-    } catch (error) {
-      // Clean up newly created backup if opening/writing the target binary failed (e.g. EBUSY/EPERM)
+    const rollback = () => {
+      try {
+        if (fs.existsSync(backupPath)) {
+          const tmpRollback = managerPath + '.agytmp';
+          copyFileDurableSync(backupPath, tmpRollback);
+          fs.renameSync(tmpRollback, managerPath);
+        }
+      } catch (_) {}
       if (createdBackup) {
         try { if (fs.existsSync(backupPath)) fs.unlinkSync(backupPath); } catch (_) {}
       }
+    };
+
+    let fd = null;
+    try {
+      fd = fs.openSync(managerPath, 'r+');
+      for (const gate of pending) {
+        fs.writeSync(fd, gate.patchBytes, 0, gate.patchBytes.length, gate.offset);
+      }
+      fs.fsyncSync(fd);
+    } catch (error) {
+      if (fd !== null) {
+        try { fs.closeSync(fd); } catch (_) {}
+        fd = null;
+      }
+      rollback();
       throw error;
     } finally {
       if (fd !== null) {
@@ -1295,8 +1517,25 @@ function applyRegionPatch(inputPath) {
       }
     }
 
-    const nextScan = { ...scan, state: 'patched' };
-    return { success: true, alreadyPatched: false, status: buildStatusRecord(managerPath, nextScan) };
+    // Re-read the patched binary: a silent write failure (file lock, antivirus, disk issue) must
+    // never be reported as success.
+    const verified = inspectBinaryFile(managerPath);
+    const verifiedGates = verified.gates || {};
+    const expectedGates = Object.values(gates).filter(gate => gate.state !== 'missing');
+    const verifiedOk = verified.state === 'patched'
+      && expectedGates.every(gate => {
+        const next = verifiedGates[gate.id];
+        return next
+          && next.state === 'patched'
+          && next.offset === gate.offset
+          && next.patchLength === gate.patchLength;
+      });
+    if (!verifiedOk) {
+      rollback();
+      throw new Error('نوشتن پچ تأیید نشد؛ احتمالاً فایل قفل است یا برنامه در حال اجراست. Antigravity را ببندید و دوباره تلاش کنید.');
+    }
+
+    return { success: true, alreadyPatched: false, status: buildStatusRecord(managerPath, verified) };
   } finally {
     releaseLock();
   }
@@ -1316,7 +1555,7 @@ function restoreRegionPatch(inputPath) {
     if (!fs.existsSync(backupPath)) throw new Error('نسخهٔ پشتیبان برای این فایل پیدا نشد.');
 
     const currentScan = inspectBinaryFile(managerPath);
-    if (currentScan.state !== 'patched') {
+    if (currentScan.state !== 'patched' && currentScan.state !== 'partial') {
       throw new Error('فایل فعلی امضای پچ‌شدهٔ شناخته‌شده ندارد؛ برای جلوگیری از بازگردانی نسخهٔ نامرتبط، عملیات متوقف شد.');
     }
 
@@ -1324,13 +1563,15 @@ function restoreRegionPatch(inputPath) {
     if (
       backupScan.size !== currentScan.size ||
       backupScan.state !== 'unpatched' ||
-      backupScan.offset !== currentScan.offset ||
-      backupScan.patchLength !== currentScan.patchLength
+      !gatesMatchLayout(currentScan.gates, backupScan.gates)
     ) {
       throw new Error('نسخهٔ پشتیبان با فایل فعلی تطبیق ندارد؛ بازگردانی خودکار انجام نشد.');
     }
 
-    if (!filesEqualExceptPatch(managerPath, backupPath, currentScan.offset, currentScan.patchLength)) {
+    const patchedRanges = Object.values(currentScan.gates || {})
+      .filter(gate => gate && gate.state === 'patched')
+      .map(gate => ({ offset: gate.offset, length: gate.patchLength }));
+    if (patchedRanges.length === 0 || !filesEqualExceptRanges(managerPath, backupPath, patchedRanges)) {
       throw new Error('نسخهٔ پشتیبان متعلق به همین نسخهٔ فایل نیست؛ بازگردانی متوقف شد.');
     }
 
